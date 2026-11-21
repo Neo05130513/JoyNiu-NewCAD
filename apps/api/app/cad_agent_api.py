@@ -179,6 +179,27 @@ def _artifact_entries(artifacts: Mapping[str, Any]):
             yield f"view-{view}", Path(artifact["path"]).suffix.lstrip("."), view, artifact
 
 
+def _crosscheck_issue(record: Mapping[str, Any]) -> str | None:
+    """Refuse to confirm a drawing whose dimension readings never agreed.
+
+    The second reading is only useful if a disagreement actually stops the
+    line. A row is cleared by supplying the value a person read off the source
+    (see the resolve endpoint); silence, agreement by the model, or a later
+    revision does not clear it, because a shared misreading stays shared.
+    """
+    transcription = record.get("sourceTranscription")
+    check = transcription.get("crosscheck") if isinstance(transcription, Mapping) else None
+    if not isinstance(check, Mapping):
+        return None
+    rows = [row for row in (check.get("confirmations") or []) if isinstance(row, Mapping)]
+    pending = [row for row in rows if row.get("confirmedValue") in (None, "")]
+    if pending:
+        first = pending[0].get("question") or "该处尺寸两次独立读数不一致"
+        more = f"（还有 {len(pending) - 1} 项）" if len(pending) > 1 else ""
+        return f"双读核对未完成：{first}{more}。请对照原图逐项确认后再确认数据。"
+    return None
+
+
 def _drawing_review_issue(record: Mapping[str, Any], plan: Mapping[str, Any] | None = None) -> str | None:
     """Use only durable server evidence, never a confirmation payload claim."""
     review = record.get("drawingReview")
@@ -657,7 +678,12 @@ def create_cad_agent_router(services, store: CadRunStore, *, prefix: str = "/api
                 if identity["status"] == "queued":
                     progress({"stage": "started", "message": "已开始处理本次建模任务。"})
                 try:
-                    duration = float(os.getenv("JOYNIU_CAD_AGENT_TIMEOUT_SECONDS", "900"))
+                    # One run must fit a reading pass plus a full construction
+                    # loop. A slower reasoning model needs roughly 6–10 turns
+                    # at 40–70 s each on top of a two-pass read, which overran
+                    # the old 900 s before the loop could finish. The proxy is
+                    # configured a little above this so nginx never cuts first.
+                    duration = float(os.getenv("JOYNIU_CAD_AGENT_TIMEOUT_SECONDS", "1200"))
                     if not math.isfinite(duration):
                         raise ValueError("invalid job duration")
                 except ValueError:
@@ -934,6 +960,8 @@ def create_cad_agent_router(services, store: CadRunStore, *, prefix: str = "/api
         if changed:
             raise HTTPException(422, "参数已改变，请先检查修改并更新预览，再确认新的模型。")
         review = copy.deepcopy(record.get("drawingReview") or {})
+        if issue := _crosscheck_issue(record):
+            raise HTTPException(422, issue)
         if issue := _drawing_review_issue(record, plan):
             raise HTTPException(422, issue)
         next_revision = record["revision"] + 1
@@ -969,6 +997,54 @@ def create_cad_agent_router(services, store: CadRunStore, *, prefix: str = "/api
         except CadRunConflict as exc:
             raise HTTPException(409, str(exc))
         return public_result(updated)
+
+    @router.post("/cad-agent/runs/{run_id}/crosscheck")
+    async def resolve_crosscheck(run_id: str, request: Request, payload: dict[str, Any] = Body(...),
+                                 authorization: str | None = Header(None)):
+        """Record what a person read off the drawing for one disputed callout.
+
+        The two candidate readings stay on the record unchanged; the confirmed
+        value is stored beside them with who supplied it. This is the only way
+        a double-read disagreement clears, so it cannot be resolved by the
+        model, a retry, or a later revision.
+        """
+        owner = owner_for(request, authorization)
+        actor = _token_user(services, authorization) if authorization else None
+        record = owned(run_id, owner)
+        if record.get("status") not in {"review_required", "ready"}:
+            raise HTTPException(422, "请先完成本轮读图，再核对冲突读数。")
+        confirmation_id = payload.get("id")
+        value = payload.get("value")
+        if not isinstance(confirmation_id, str) or not confirmation_id.strip():
+            raise HTTPException(422, "id must name the conflict being confirmed")
+        if value is not None and (not isinstance(value, str) or not value.strip() or len(value.strip()) > 60):
+            raise HTTPException(422, "value must be the confirmed reading as written on the drawing")
+        transcription = copy.deepcopy(record.get("sourceTranscription") or {})
+        check = transcription.get("crosscheck") if isinstance(transcription, Mapping) else None
+        if not isinstance(check, dict):
+            raise HTTPException(422, "本次读图没有双读核对记录。")
+        rows = check.get("confirmations") or []
+        row = next((item for item in rows if isinstance(item, dict) and item.get("id") == confirmation_id), None)
+        if row is None:
+            raise HTTPException(404, "未找到该冲突项，读数可能已更新，请刷新后重试。")
+        row["confirmedValue"] = value.strip() if isinstance(value, str) and value.strip() else None
+        row["confirmedAt"] = _utc() if row["confirmedValue"] else None
+        row["confirmedBy"] = {"id": actor.id, "displayName": actor.display_name} if (actor and row["confirmedValue"]) else None
+        check["requiresHumanConfirmation"] = any(item.get("confirmedValue") in (None, "")
+                                                 for item in rows if isinstance(item, dict))
+        transcription["crosscheck"] = check
+        # The store is append-only: a resolved reading is a new revision, so
+        # the record of who confirmed what survives instead of being edited in
+        # place under the model it was used to build.
+        updated = {**record, "revision": record["revision"] + 1,
+                   "sourceTranscription": transcription, "updatedAt": _utc()}
+        if isinstance(updated.get("state"), Mapping):
+            updated["state"] = {**updated["state"], "sourceTranscription": transcription}
+        try:
+            store.save(updated, previous_revision=record["revision"])
+        except CadRunConflict as exc:
+            raise HTTPException(409, str(exc))
+        return JSONResponse(public_result(store.load(run_id)), headers={"Cache-Control": "no-store"})
 
     @router.post("/cad-agent/runs/{run_id}/revoke-file-links")
     async def revoke_file_access(run_id: str, request: Request, authorization: str | None = Header(None)):

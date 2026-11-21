@@ -28,7 +28,10 @@ def inputs(files=None):
     return files, [ai_proxy._attachment_metadata(item) for item in files]
 
 
-def test_reader_request_is_independent_compact_visual_input_without_fake_regions(tmp_path):
+def test_reader_request_is_independent_compact_visual_input_without_fake_regions(tmp_path, monkeypatch):
+    # This test is about the shape of ONE reading request; the double-reading
+    # step has its own suite, so switch it off here rather than script it twice.
+    monkeypatch.setenv("JOYNIU_CAD_SOURCE_CROSSCHECK", "0")
     files, sources = inputs()
     provider = Provider([transcription()])
     result = CadSourceReader(provider_call=provider).read(files=files, source_files=sources, output_dir=tmp_path)
@@ -45,7 +48,7 @@ def test_reader_request_is_independent_compact_visual_input_without_fake_regions
         assert forbidden not in serialized
     assert body["model"] == ai_proxy._model()
     assert body["reasoning"]["effort"] == _reading_effort()
-    assert 170 < timeout <= 180
+    assert 290 < timeout <= 300
     assert "不同位置的相同文字分别保留" in body["instructions"]
     assert "bbox相对局部图" in body["instructions"]
     assert "完整原图一次" in body["instructions"]
@@ -86,7 +89,8 @@ def separated_ink():
     return AIFile("unknown.png", "image/png", output.getvalue())
 
 
-def test_ink_regions_follow_actual_blank_bands_not_fixed_quadrants_and_keep_provenance(tmp_path):
+def test_ink_regions_follow_actual_blank_bands_not_fixed_quadrants_and_keep_provenance(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOYNIU_CAD_SOURCE_CROSSCHECK", "0")
     calls = []
     def reply(body, timeout):
         content = body["input"][0]["content"]
@@ -462,11 +466,13 @@ def test_equal_text_on_different_physical_marks_is_not_dropped_by_parser(tmp_pat
     assert result["annotations"][0]["bbox"] != result["annotations"][1]["bbox"]
 
 
-def test_agent_reader_gets_180_second_cap_inside_unchanged_600_second_total_budget(tmp_path, monkeypatch):
+def test_agent_reader_window_never_exceeds_half_the_run_and_leaves_construction_time(tmp_path, monkeypatch):
+    """A slow reading model gets a real window without starving construction."""
     clock = [100.0]
     monkeypatch.setattr("app.cad_agent.time.monotonic", lambda: clock[0])
     monkeypatch.delenv("JOYNIU_CAD_PLANNER_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("JOYNIU_CAD_FINISH_RESERVE_SECONDS", raising=False)
+    monkeypatch.delenv("JOYNIU_CAD_READING_TIMEOUT_SECONDS", raising=False)
 
     class TimedReader(StubSourceReader):
         def read(self, **kwargs):
@@ -479,15 +485,32 @@ def test_agent_reader_gets_180_second_cap_inside_unchanged_600_second_total_budg
     result = CadAgentService(proxy=AIProxy(timeout_seconds=600), source_reader=reader, provider_call=provider, spatial_interpreter=StubSpatialInterpreter()).run(
         message="按图建模", files=[raster(200, 100)], output_dir=tmp_path, timeout_seconds=600)
     assert result["status"] == "needs_input"
-    assert len(reader.calls) == 1 and reader.calls[0]["timeout_seconds"] == 180
-    assert provider.requests[0][1] == 180
+    allowed = reader.calls[0]["timeout_seconds"]
+    # The reading window is generous enough for a slow model...
+    assert allowed > 180
+    # ...but it is bounded by half the run and by the deadline itself.
+    assert allowed == 300
+    assert allowed <= 600 * .5
     current = context(provider.requests[0][0])
-    assert current["plannerOperationMaxSeconds"] == 180
-    assert current["executionReviewReserveSeconds"] == 120
-    assert current["remainingSeconds"] == 420  # Reading did not reset/extend the 600-second deadline.
-    assert result["elapsedSeconds"] == 180
+    assert current["remainingSeconds"] == 600 - allowed  # Reading never extends the run.
+    assert result["elapsedSeconds"] == allowed
     assert current["remainingSeconds"] + result["elapsedSeconds"] == 600
+    # Construction keeps at least the execution/review reserve plus a turn.
+    assert current["remainingSeconds"] >= current["executionReviewReserveSeconds"]
     assert provider.requests[0][1] <= current["remainingSeconds"] - current["executionReviewReserveSeconds"]
+
+
+def test_a_short_run_does_not_give_reading_more_than_half_of_it(tmp_path, monkeypatch):
+    """The share bound matters most when the whole run is small."""
+    from app.cad_source_reader import reading_ceiling
+    monkeypatch.delenv("JOYNIU_CAD_READING_TIMEOUT_SECONDS", raising=False)
+    assert reading_ceiling(120) == 60      # half the run
+    assert reading_ceiling(900) == 300     # the configured 300 s cap binds first
+    assert reading_ceiling(400) == 200     # half of a mid-size run
+    monkeypatch.setenv("JOYNIU_CAD_READING_TIMEOUT_SECONDS", "120")
+    assert reading_ceiling(900) == 120     # an explicit smaller setting is honoured
+    monkeypatch.setenv("JOYNIU_CAD_READING_TIMEOUT_SECONDS", "9999")
+    assert reading_ceiling(900) == 450     # a huge setting is still bounded by half the run
 
 
 def test_navigation_has_pixel_and_byte_limits_before_provider_call(monkeypatch, tmp_path):
@@ -503,7 +526,10 @@ def test_navigation_has_pixel_and_byte_limits_before_provider_call(monkeypatch, 
     assert result["status"] == "failed" and provider.requests == []
 
 
-def test_independent_reader_runs_before_planner_and_saved_candidates_reach_every_turn(tmp_path):
+def test_independent_reader_runs_before_planner_and_saved_candidates_reach_every_turn(tmp_path, monkeypatch):
+    # Single-reading sequencing is the subject here; the double read is covered
+    # by tests/test_cad_source_reader_crosscheck.py and its own agent test.
+    monkeypatch.setenv("JOYNIU_CAD_SOURCE_CROSSCHECK", "0")
     seen = []
 
     def read(body):
@@ -545,7 +571,8 @@ def test_independent_reader_runs_before_planner_and_saved_candidates_reach_every
     assert result["trace"][0]["action"] == "read_source"
 
 
-def test_source_annotation_links_survive_planning_execution_and_saved_state(tmp_path):
+def test_source_annotation_links_survive_planning_execution_and_saved_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOYNIU_CAD_SOURCE_CROSSCHECK", "0")
     from tests.test_cad_agent import StubDrawingReviewer
     reading = {"annotations": [{"imageId": "source-0-original", "text": text, "bbox": bbox}
                                 for text, bbox in (("30", [.1, .2, .1, .1]), ("6", [.5, .6, .1, .1]))]}

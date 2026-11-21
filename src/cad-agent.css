@@ -31,6 +31,25 @@
 .cad-source-annotation-heading { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
 .cad-source-annotation-heading span { color: var(--muted, #697b93); font-size: 10px; }
 .cad-source-question { color: #956122; }
+/* The double-read disagreement: the one place a person must act on a number. */
+.cad-crosscheck { flex: 1 1 100%; grid-column: 1 / -1; min-width: 0; margin-top: 10px; padding: 10px 12px; border: 1px solid #e6c07a; border-radius: 6px; background: #fdf7e9; }
+.cad-crosscheck h4 { margin: 0 0 4px; font-size: 12px; color: #8a5b12; }
+.cad-crosscheck-row { padding: 9px 0; border-top: 1px solid #eeddba; }
+.cad-crosscheck-row:first-of-type { border-top: 0; }
+.cad-crosscheck-row p { margin: 4px 0 6px; font-size: 11px; line-height: 1.6; color: #5c4620; overflow-wrap: anywhere; }
+.cad-crosscheck-candidates { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.cad-crosscheck-candidates b { font-size: 15px; font-variant-numeric: tabular-nums; color: #26354a; }
+.cad-crosscheck-candidates span, .cad-crosscheck-candidates small { font-size: 10px; color: var(--muted, #697b93); }
+.cad-crosscheck-choice, .cad-crosscheck-confirmed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; }
+.cad-crosscheck-choice > span, .cad-crosscheck-confirmed > span { color: #5c4620; }
+.cad-crosscheck-choice button, .cad-crosscheck-confirmed button, .cad-crosscheck-other button { padding: 3px 10px; font-size: 11px; border: 1px solid #d7b475; border-radius: 4px; background: #fff; color: #8a5b12; cursor: pointer; font-variant-numeric: tabular-nums; }
+.cad-crosscheck-choice button:hover:not(:disabled) { background: #f6e6c4; }
+.cad-crosscheck-choice button:disabled { opacity: .55; cursor: not-allowed; }
+.cad-crosscheck-confirmed b { font-variant-numeric: tabular-nums; color: #1c6b3a; }
+.cad-crosscheck-confirmed .link-button { border: 0; background: none; color: var(--blue, #2879ef); text-decoration: underline; padding: 0 2px; }
+.cad-crosscheck-other { display: inline-flex; gap: 4px; align-items: center; }
+.cad-crosscheck-other input { width: 130px; padding: 3px 6px; font-size: 11px; border: 1px solid #d7b475; border-radius: 4px; }
+.cad-crosscheck-other button:disabled { opacity: .5; cursor: not-allowed; }
 .cad-agent-panel h3 { font-size: 13px; margin: 0 0 10px; }
 .cad-agent-panel p { line-height: 1.65; font-size: 12px; }
 .cad-agent-panel h4 { margin: 0 0 5px; font-size: 12px; font-weight: 600; }

@@ -125,9 +125,12 @@ def test_initial_evidence_and_first_edit_are_medium_then_construction_returns_to
 
 
 @pytest.mark.parametrize("operation,reserve,expected", [(None, None, (180, 120, 15)),
-    ("9999", "9999", (180, 180, 15)), ("1", "-1", (30, 0, 15)),
+    # The ceiling is 300 s so a slower reasoning model's heavier planning turn
+    # is not cancelled as a provider error; the effective timeout is still
+    # clamped to the remaining budget inside CadAgentService.run.
+    ("9999", "9999", (300, 180, 15)), ("1", "-1", (30, 0, 15)),
     ("nan", "inf", (180, 120, 15)), ("invalid", "invalid", (180, 120, 15)),
-    ("90", "100", (90, 100, 15))])
+    ("90", "100", (90, 100, 15)), ("290", "110", (290, 110, 15))])
 def test_planner_budget_configuration_has_finite_bounds(monkeypatch, operation, reserve, expected):
     for name, value in (("JOYNIU_CAD_PLANNER_TIMEOUT_SECONDS", operation), ("JOYNIU_CAD_FINISH_RESERVE_SECONDS", reserve)):
         if value is None:

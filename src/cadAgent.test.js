@@ -7,7 +7,7 @@ import vm from 'node:vm'
 import { cadAgent, cadArtifactUrl, readCadAgentEvents } from './cadAgentClient.js'
 import { API_BASE } from './api.js'
 import { configuredAiProvider, workspaceAiProvider, aiProviderPresentation } from './aiProviderState.js'
-import { cadModelFromResult, cadFailureSummary, cadGenerationFromResult, cadGenerationIsCurrent, cadParameterValues, cadPlanSignature, cadConfirmationParameters, cadParameterEditMessage, cadRequestState, cadExplicitMaterial, cadProgressFromEvent, cadWorkflowSnapshot, cadPrimaryAction, cadRetryMessage, cadRunPresentation, cadProjectionSummary, cadTraceMessage, cadRetryFiles, cadTerminalResult, editCadParameter, shouldUseCadAgent, isLegacyDrawingDraft, normalizeCadWorkspaceMode, cadLegacySourceFiles, validateCadPlan } from './cadAgentState.js'
+import { cadModelFromResult, cadFailureSummary, cadGenerationFromResult, cadGenerationIsCurrent, cadParameterValues, cadPlanSignature, cadConfirmationParameters, cadParameterEditMessage, cadRequestState, cadExplicitMaterial, cadProgressFromEvent, cadWorkflowSnapshot, cadPrimaryAction, cadSourceCrosscheck, cadRetryMessage, cadRunPresentation, cadProjectionSummary, cadTraceMessage, cadRetryFiles, cadTerminalResult, editCadParameter, shouldUseCadAgent, isLegacyDrawingDraft, normalizeCadWorkspaceMode, cadLegacySourceFiles, validateCadPlan } from './cadAgentState.js'
 import * as ProjectStore from './projectStore.js'
 import { generationMatchesModel } from './viewerState.js'
 import { validateModelParameters } from './modelValidation.js'
@@ -570,7 +570,7 @@ function appCadHarness(initial = cadModelFromResult(result())) {
   const update = (key, ref) => (value) => { state[key] = typeof value === 'function' ? value(state[key]) : value; if (ref) context[ref].current = state[key] }
   context = vm.createContext({
     cadDocumentTarget, cadProjectDocuments, emptyCadDocumentSnapshot, matchesCadDocumentSource, workspaceStore: store, accountKey: 'test-account', editingTarget: null,
-    cancellationResult, AbortController, File, accountTokenRef: { current: 'test-token' }, cancelCadRef: { current: false }, cancelledCadRequestRef: { current: null }, createClientId: () => 'test-request', cadPrimaryAction, cadRetryMessage, cadAgent: {}, ProjectStore, cadModelFromResult, cadFailureSummary, cadGenerationFromResult, cadRequestState, cadProgressFromEvent, cadTerminalResult, cadRetryFiles, cadPlanSignature, cadConfirmationParameters, cadParameterEditMessage, isLegacyDrawingDraft, cadLegacySourceFiles, isFeatureModel: (model) => model?.kind === 'feature_model', validateModelParameters, configuredAiProvider,
+    cancellationResult, AbortController, File, accountTokenRef: { current: 'test-token' }, cancelCadRef: { current: false }, cancelledCadRequestRef: { current: null }, createClientId: () => 'test-request', cadPrimaryAction, cadSourceCrosscheck, cadRetryMessage, cadAgent: {}, ProjectStore, cadModelFromResult, cadFailureSummary, cadGenerationFromResult, cadRequestState, cadProgressFromEvent, cadTerminalResult, cadRetryFiles, cadPlanSignature, cadConfirmationParameters, cadParameterEditMessage, isLegacyDrawingDraft, cadLegacySourceFiles, isFeatureModel: (model) => model?.kind === 'feature_model', validateModelParameters, configuredAiProvider,
     aiRequestRef: { current: 0 }, workspaceIdRef: { current: 'workspace-test' }, modelInteractionRevisionRef: { current: 0 }, modelRef: { current: initial }, drawingJobRef: { current: state.job }, chatAbortRef: { current: null }, cadConfirmRef: { current: null }, lastAiTurnRef: { current: null }, storeRef: { current: store }, currentSnapshotRef: { current: ProjectStore.getFileSnapshot(store) },
     chatId: () => `id-${++id}`, chatMessage: (role, text, extras) => ({ role, text, ...extras }), messages: [], conversationHistory: () => [], readableError: (error) => error.message, normalizeFilesInput: (files) => files,
     activeFile: ProjectStore.getActiveFile(store), settings: {}, platform: {}, isGenerating: false, isAccepting: false, emptyModel: () => ({ kind: '', name: '空白文件' }), prompt: state.prompt, chatAttachments: [],
@@ -586,7 +586,7 @@ function appCadHarness(initial = cadModelFromResult(result())) {
     section('const stopAiConversation = async () => {', 'const startNewConversation = () => {'),
     section('const runGenerate = async () => {', 'const stopAiConversation = async () => {'),
     section('const attachDrawingToConversation = ', 'useEffect(() => {'),
-    'Object.assign(globalThis, {send:sendCadConversation, confirm:confirmCadModel, retry:retryAi, cancel:stopAiConversation, newConversation:startNewConversation, attach:attachDrawingToConversation, remodel:remodelLegacyDrawing, createProject, openProjectFile, selectLocalProject, runGenerate})',
+    'Object.assign(globalThis, {send:sendCadConversation, confirm:confirmCadModel, confirmReading:confirmCrosscheckReading, retry:retryAi, cancel:stopAiConversation, newConversation:startNewConversation, attach:attachDrawingToConversation, remodel:remodelLegacyDrawing, createProject, openProjectFile, selectLocalProject, runGenerate})',
   ].join('\n'), context)
   context.sendAiConversation = (...args) => context.send(...args)
   return { state, context }
@@ -1194,4 +1194,122 @@ test('the top model action routes failed source reading to the shared retry hand
     acceptDrawingData: () => { retries += 1 }, document: { querySelector: () => { throw new Error('must retry immediately') } } })
   vm.runInContext(`${source}\nprimaryAction()`, context)
   assert.equal(retries, 1)
+})
+
+test('a disputed reading outranks every other next step and names the count', () => {
+  const model = cadModelFromResult(result({ status: 'review_required', sourceTranscription: {
+    status: 'succeeded', annotations: [], structureObservations: [], questions: [],
+    crosscheck: { status: 'conflicts', passCount: 2, requiresHumanConfirmation: true,
+      confirmations: [{ id: 'a', question: '该处尺寸两次独立读数不一致：9 或 6', first: '9', second: '6', confirmedValue: null },
+                      { id: 'b', question: '该处尺寸两次独立读数不一致：26 或 28', first: '26', second: '28', confirmedValue: '26' }] } } }))
+  const action = cadPrimaryAction(model)
+  assert.equal(action.kind, 'crosscheck')
+  assert.match(action.label, /1 项冲突读数/)
+})
+
+test('once every row is confirmed the action returns to confirming the model', () => {
+  const model = cadModelFromResult(result({ status: 'review_required', sourceTranscription: {
+    status: 'succeeded', annotations: [], structureObservations: [], questions: [],
+    crosscheck: { status: 'conflicts', passCount: 2, requiresHumanConfirmation: false,
+      confirmations: [{ id: 'a', first: '9', second: '6', confirmedValue: '6' }] } } }))
+  assert.notEqual(cadPrimaryAction(model).kind, 'crosscheck')
+})
+
+test('the reading view never invents agreement when the second pass did not run', () => {
+  const check = cadSourceCrosscheck({ crosscheck: { status: 'unavailable', passCount: 1, reason: 'insufficient_time' } })
+  assert.equal(check.status, 'unavailable')
+  assert.equal(check.pending, 0)
+  assert.equal(cadSourceCrosscheck(undefined), null)
+  assert.equal(cadSourceCrosscheck({}), null)
+})
+
+test('a confirmation sends the confirmed reading and keeps the plan it belonged to', async () => {
+  const withCheck = result({ status: 'review_required', sourceTranscription: {
+    status: 'succeeded', annotations: [], structureObservations: [], questions: [],
+    crosscheck: { status: 'conflicts', passCount: 2, requiresHumanConfirmation: true,
+      confirmations: [{ id: 'conflict-1', first: '9', second: '6', confirmedValue: null }] } } })
+  const initial = cadModelFromResult(withCheck)
+  const { state, context } = appCadHarness(initial)
+  const planBefore = structuredClone(state.model.cadPlan)
+  let sent = null
+  context.cadAgent.resolveCrosscheck = async (request) => {
+    sent = request
+    return { ...withCheck, revision: withCheck.revision + 1, sourceTranscription: { ...withCheck.sourceTranscription,
+      crosscheck: { ...withCheck.sourceTranscription.crosscheck, requiresHumanConfirmation: false,
+        confirmations: [{ id: 'conflict-1', first: '9', second: '6', confirmedValue: '6' }] } } }
+  }
+  assert.equal(await context.confirmReading('conflict-1', '6'), true)
+  assert.equal(sent.id, 'conflict-1')
+  assert.equal(sent.value, '6')
+  assert.equal(sent.runId, initial.agentRun.runId)
+  assert.equal(cadSourceCrosscheck(state.model.agentRun.sourceTranscription).pending, 0)
+  // A reading confirmation must not be mistaken for a new model revision.
+  assert.deepEqual(state.model.cadPlan, planBefore)
+  assert.equal(state.accepting, false)
+  assert.match(state.notices.at(-1)[0], /6/)
+})
+
+test('a failed reading confirmation reports it and leaves the check pending', async () => {
+  const initial = cadModelFromResult(result({ status: 'review_required', sourceTranscription: {
+    status: 'succeeded', annotations: [], structureObservations: [], questions: [],
+    crosscheck: { status: 'conflicts', passCount: 2, requiresHumanConfirmation: true,
+      confirmations: [{ id: 'conflict-1', first: '9', second: '6', confirmedValue: null }] } } }))
+  const { state, context } = appCadHarness(initial)
+  context.cadAgent.resolveCrosscheck = async () => { throw new Error('unreachable') }
+  assert.equal(await context.confirmReading('conflict-1', '6'), false)
+  assert.equal(cadSourceCrosscheck(state.model.agentRun.sourceTranscription).pending, 1)
+  assert.match(state.notices.at(-1)[0], /读数确认未完成/)
+  assert.equal(state.accepting, false)
+})
+
+function crosscheckModel(rows) {
+  return cadModelFromResult(result({ status: 'review_required', sourceTranscription: {
+    status: 'succeeded', annotations: [], structureObservations: [], questions: [],
+    crosscheck: { status: 'conflicts', passCount: 2,
+      requiresHumanConfirmation: rows.some((row) => !row.confirmedValue), confirmations: rows } } }))
+}
+
+test('the last confirmation asks for one turn that applies the settled values', async () => {
+  const initial = crosscheckModel([
+    { id: 'c1', first: '9', second: '6', confirmedValue: null },
+    { id: 'c2', first: '26', second: '28', confirmedValue: '26' },
+  ])
+  const { state, context } = appCadHarness(initial)
+  const run = initial.agentRun
+  context.cadAgent.resolveCrosscheck = async () => ({ ...run, revision: run.revision + 1,
+    sourceTranscription: { ...run.sourceTranscription, crosscheck: { ...run.sourceTranscription.crosscheck,
+      requiresHumanConfirmation: false,
+      confirmations: [{ id: 'c1', first: '9', second: '6', confirmedValue: '6' },
+                      { id: 'c2', first: '26', second: '28', confirmedValue: '26' }] } } })
+  await context.confirmReading('c1', '6')
+  const sent = (state.messages || []).filter((item) => item.role === 'user')
+  const prompts = sent.map((item) => item.text)
+  assert.equal(prompts.length, 1, 'exactly one follow-up turn')
+  assert.match(prompts[0], /9\/6 → 6/)
+  assert.match(prompts[0], /26\/28 → 26/)
+  assert.match(prompts[0], /更新相关建模参数/)
+})
+
+test('a still-unsettled conflict does not start a modeling turn', async () => {
+  const initial = crosscheckModel([{ id: 'c1', first: '9', second: '6', confirmedValue: null },
+                                   { id: 'c2', first: '26', second: '28', confirmedValue: null }])
+  const { state, context } = appCadHarness(initial)
+  const run = initial.agentRun
+  context.cadAgent.resolveCrosscheck = async () => ({ ...run, revision: run.revision + 1,
+    sourceTranscription: { ...run.sourceTranscription, crosscheck: { ...run.sourceTranscription.crosscheck,
+      confirmations: [{ id: 'c1', first: '9', second: '6', confirmedValue: '6' },
+                      { id: 'c2', first: '26', second: '28', confirmedValue: null }] } } })
+  await context.confirmReading('c1', '6')
+  assert.equal((state.messages || []).filter((item) => item.role === 'user').length, 0)
+})
+
+test('clearing a reading never starts a modeling turn', async () => {
+  const initial = crosscheckModel([{ id: 'c1', first: '9', second: '6', confirmedValue: '6' }])
+  const { state, context } = appCadHarness(initial)
+  const run = initial.agentRun
+  context.cadAgent.resolveCrosscheck = async () => ({ ...run, revision: run.revision + 1,
+    sourceTranscription: { ...run.sourceTranscription, crosscheck: { ...run.sourceTranscription.crosscheck,
+      confirmations: [{ id: 'c1', first: '9', second: '6', confirmedValue: null }] } } })
+  await context.confirmReading('c1', '')
+  assert.equal((state.messages || []).filter((item) => item.role === 'user').length, 0)
 })

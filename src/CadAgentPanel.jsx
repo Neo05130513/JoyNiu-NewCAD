@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { cadGenerationIsCurrent, cadParameterRows, cadProjectionSummary, cadRunPresentation, cadPrimaryAction, cadSourceQuestionReviews, cadTraceMessage } from './cadAgentState.js'
+import { cadGenerationIsCurrent, cadParameterRows, cadProjectionSummary, cadRunPresentation, cadPrimaryAction, cadSourceCrosscheck, cadSourceQuestionReviews, cadTraceMessage } from './cadAgentState.js'
 import { cadAgent, cadArtifactUrl } from './cadAgentClient.js'
 import { refreshProjectionFile } from './sourceFileAccess.js'
 import { downloadBlob, readableError } from './workspaceFeedback.js'
@@ -29,6 +29,59 @@ function CadSourceTranscription({ transcription }) {
       {questions.map((question, index) => <p className="cad-source-question" key={index}>待核对：{question}</p>)}
     </div>
   </details>
+}
+
+function CadSourceCrosscheck({ transcription, busy, onConfirmReading }) {
+  const check = cadSourceCrosscheck(transcription)
+  if (!check) return null
+  const titles = { agreed: '双读一致', conflicts: `双读发现 ${check.pending || check.rows.length} 处不一致`, unavailable: '双读未完成' }
+  const notes = {
+    agreed: `两次独立读取的结果逐项相同（${check.agreedCount} 项）。一致只说明读数稳定，不代表尺寸已经验证，仍需与原图核对。`,
+    conflicts: '两次独立读取对同一处标注给出了不同数值。程序不会替你选一个，请对照原图确认该处实际数值。',
+    unavailable: '本次只完成了第一次读取，第二次独立读取没有执行，因此没有一致性结论。',
+  }
+  const reasons = { insufficient_time: '本轮读图时间不足以完成第二次读取', crosscheck_failed: '第二次读取未能完成', crosscheck_incomplete: '第二次读取未返回完整结果' }
+  if (check.status === 'agreed') return <details className="cad-source-transcription" aria-label="双读核对">
+    <summary>{titles.agreed}<small>稳定 · 仍需核对</small></summary>
+    <div className="cad-source-transcription-content"><p className="cad-source-note">{notes.agreed}</p></div>
+  </details>
+  if (check.status === 'unavailable') return <details className="cad-source-transcription" aria-label="双读核对">
+    <summary>{titles.unavailable}<small>没有一致性结论</small></summary>
+    <div className="cad-source-transcription-content">
+      <p className="cad-source-question">{reasons[check.reason] || notes.unavailable}</p>
+      <p className="cad-source-note">{notes.unavailable}</p>
+    </div>
+  </details>
+  return <section className="cad-crosscheck" aria-label="双读核对">
+    <h4>{titles.conflicts}</h4>
+    <p className="cad-source-note">{notes.conflicts}</p>
+    {check.rows.map((row) => <article className={`cad-crosscheck-row ${row.confirmedValue ? 'confirmed' : ''}`} key={row.id}>
+      <div className="cad-crosscheck-candidates">
+        <b>{row.first || '—'}</b><span>或</span><b>{row.second || '—'}</b>
+        {row.location && <small>{row.location}</small>}
+      </div>
+      <p>{row.question}</p>
+      {row.confirmedValue
+        ? <div className="cad-crosscheck-confirmed"><span>已按原图确认：</span><b>{row.confirmedValue}</b>
+            <button type="button" className="link-button" disabled={busy} onClick={() => onConfirmReading?.(row.id, '')}>重新确认</button></div>
+        : <div className="cad-crosscheck-choice">
+            <span>对照原图，该处实际是：</span>
+            {[row.first, row.second].filter(Boolean).map((candidate) => <button type="button" key={candidate} disabled={busy}
+              onClick={() => onConfirmReading?.(row.id, candidate)}>{candidate}</button>)}
+            <ReadingInput disabled={busy} onSubmit={(value) => onConfirmReading?.(row.id, value)} />
+          </div>}
+    </article>)}
+    <p className="cad-agent-note">{check.policy}</p>
+  </section>
+}
+
+function ReadingInput({ disabled, onSubmit }) {
+  const [value, setValue] = useState('')
+  return <span className="cad-crosscheck-other">
+    <input aria-label="两处读数都不是，填写原图数值" placeholder="都不是，填写原图数值" value={value} disabled={disabled}
+      onChange={(event) => setValue(event.target.value)} />
+    <button type="button" disabled={disabled || !value.trim()} onClick={() => { onSubmit(value.trim()); setValue('') }}>确认</button>
+  </span>
 }
 
 function CadSourceQuestionReviews({ reviews }) {
@@ -80,16 +133,18 @@ function CadProjectionComparison({ comparison, dirty }) {
   </section>
 }
 
-export function CadAgentSummary({ model, busy, onConfirm, onAnswer, compact = false, showAction = true }) {
+export function CadAgentSummary({ model, busy, onConfirm, onAnswer, onConfirmReading, compact = false, showAction = true }) {
   const run = model.agentRun || {}
   const questions = (Array.isArray(run.questions) ? run.questions : []).filter((question) => typeof question === 'string' && question.trim())
   const presentation = cadRunPresentation(run, busy, model.cadPlan)
   const action = cadPrimaryAction(model)
+  const check = cadSourceCrosscheck(run.sourceTranscription)
   const hasRecords = Boolean(run.sourceTranscription || cadSourceQuestionReviews(run.sourceQuestionReviews).length || run.trace?.length)
   const quietSuccess = compact && presentation.confirmed && !questions.length
   return <section className={`review-banner cad-agent-summary ${compact ? 'cad-agent-summary-compact' : ''} ${presentation.confirmed ? 'confirmed' : 'needs-review'}`} data-testid="cad-agent-review">
     <div className="review-banner-icon">{presentation.confirmed ? '✓' : busy ? '…' : '?'}</div>
     <div className="review-banner-copy"><b>{presentation.title}<small className="cad-summary-revision">第 {run.revision || 1} 版</small></b>{!quietSuccess && <span>{presentation.message}</span>}</div>
+    {check?.status === 'conflicts' && <CadSourceCrosscheck transcription={run.sourceTranscription} busy={busy} onConfirmReading={onConfirmReading} />}
     {questions.length > 0 && <div className="cad-agent-questions" role="status">{busy && <small>已保存版本中的问题，本轮完成后更新</small>}{questions.slice(0, 2).map((question, index) => <p key={index}>{index + 1}. {question}</p>)}{questions.length > 2 && <details><summary>查看其余 {questions.length - 2} 项问题</summary>{questions.slice(2).map((question, index) => <p key={index}>{index + 3}. {question}</p>)}</details>}</div>}
     {showAction && (run.status !== 'ready' || run.dirty || run.deliveryBlockedReason) && <button type="button" className="primary-button" disabled={busy} onClick={action.kind === 'answer' ? onAnswer : onConfirm}>{action.label}</button>}
     {(hasRecords || quietSuccess && presentation.message) && <details className="cad-run-details" key={`${run.runId || ''}:${run.revision || 1}`}>
@@ -98,6 +153,7 @@ export function CadAgentSummary({ model, busy, onConfirm, onAnswer, compact = fa
         {quietSuccess && presentation.message && <p className="cad-agent-note">{presentation.message}</p>}
         {hasRecords && <p className="cad-agent-note">以下记录属于已保存的第 {run.revision || 1} 版，用于追溯本次处理过程。</p>}
         <CadSourceTranscription transcription={run.sourceTranscription} />
+        {check?.status !== 'conflicts' && <CadSourceCrosscheck transcription={run.sourceTranscription} busy={busy} onConfirmReading={onConfirmReading} />}
         <CadSourceQuestionReviews reviews={run.sourceQuestionReviews} />
         {!!run.trace?.length && <details className="cad-agent-trace"><summary>查看建模与检查过程（{run.trace.length} 步）</summary><ol>{run.trace.map((item, index) => <li key={index}>{cadTraceMessage(item)}</li>)}</ol></details>}
       </div>
@@ -118,7 +174,7 @@ function CadParameterField({ row, run, busy, onParameterChange }) {
   </div>
 }
 
-export default function CadAgentPanel({ model, tab, busy, onParameterChange, onConfirm, onAsk, generation }) {
+export default function CadAgentPanel({ model, tab, busy, onParameterChange, onConfirm, onConfirmReading, onAsk, generation }) {
   const run = model.agentRun || {}, plan = model.cadPlan
   const presentation = cadRunPresentation(run, busy, model.cadPlan)
   const action = cadPrimaryAction(model)

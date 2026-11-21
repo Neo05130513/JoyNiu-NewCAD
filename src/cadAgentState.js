@@ -109,6 +109,31 @@ export function cadFailureSummary(run = {}, plan = run.plan) {
   return `${stage}阶段${reasons[code]}${duration}。${saved}`
 }
 
+export function cadSourceCrosscheck(transcription) {
+  const check = transcription?.crosscheck
+  if (!check || typeof check !== 'object') return null
+  const status = ['agreed', 'conflicts', 'unavailable'].includes(check.status) ? check.status : 'unavailable'
+  const rows = (Array.isArray(check.confirmations) ? check.confirmations : []).filter((row) => row && typeof row === 'object')
+  return {
+    status,
+    passCount: Number.isFinite(check.passCount) ? check.passCount : 1,
+    reason: typeof check.reason === 'string' ? check.reason : '',
+    policy: typeof check.policy === 'string' ? check.policy : '',
+    agreedCount: Array.isArray(check.agreedValues) ? check.agreedValues.length : 0,
+    rows: rows.map((row) => ({
+      id: String(row.id || ''),
+      kind: String(row.kind || 'value_mismatch'),
+      question: String(row.question || ''),
+      first: row.first == null ? null : String(row.first),
+      second: row.second == null ? null : String(row.second),
+      location: String(row.location || ''),
+      bbox: Array.isArray(row.bbox) && row.bbox.length === 4 ? row.bbox : null,
+      confirmedValue: typeof row.confirmedValue === 'string' && row.confirmedValue.trim() ? row.confirmedValue : null,
+    })),
+    pending: rows.filter((row) => !(typeof row.confirmedValue === 'string' && row.confirmedValue.trim())).length,
+  }
+}
+
 export function cadSourceQuestionReviews(value) {
   return (Array.isArray(value) ? value : []).slice(-2).filter((report) => report && report.scope === 'source_question_reread'
     && ['succeeded', 'failed'].includes(report.status) && report.candidateEvidence === true && report.verified === false)
@@ -121,6 +146,12 @@ export function cadPrimaryAction(model = {}) {
   if (run.status === 'cancelled') return { kind: 'retry', label: '继续建模', hint: '本次任务已取消，已保存的原图和草稿可用于继续建模。' }
   const questions = (Array.isArray(run.questions) ? run.questions : []).filter((question) => typeof question === 'string' && question.trim())
   if (run.dirty) return { kind: 'confirm', label: '检查修改并更新预览' }
+  // A disputed reading outranks every other next step: nothing downstream is
+  // trustworthy until a person has said which number the drawing shows.
+  const check = cadSourceCrosscheck(run.sourceTranscription)
+  if (check?.status === 'conflicts' && check.pending > 0) {
+    return { kind: 'crosscheck', label: `核对 ${check.pending} 项冲突读数`, hint: '两次独立读取不一致的尺寸需对照原图逐项确认，确认前不能生成交付文件。' }
+  }
   if (['needs_input', 'failed', 'interrupted'].includes(run.status) && questions.length) {
     return { kind: 'answer', label: '回答问题', hint: `请在对话中回答：${questions[0]}` }
   }

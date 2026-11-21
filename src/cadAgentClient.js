@@ -90,6 +90,13 @@ export const cadAgent = {
   async cancelRequest({ token, signal, requestId }) {
     return requestCadJson(`${API_BASE}/cad-agent/jobs/by-request/${encodeURIComponent(requestId)}/cancel`, { method: 'POST', signal, headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) } })
   },
+  async resolveCrosscheck({ token, signal, runId, id, value }) {
+    return requestCadJson(`${API_BASE}/cad-agent/runs/${encodeURIComponent(runId)}/crosscheck`, {
+      method: 'POST', signal,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ id, value }),
+    })
+  },
   async revokeFileLinks({ token, signal, runId }) {
     return requestCadJson(`${API_BASE}/cad-agent/runs/${encodeURIComponent(runId)}/revoke-file-links`, { method: 'POST', signal, headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: '{}' })
   },

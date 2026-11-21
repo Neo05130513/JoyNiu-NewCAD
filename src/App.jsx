@@ -1632,6 +1632,9 @@ function WorkbenchApp({ initialStore, account, workspace, suspended = false }) {
       setChatRequest(true)
       return showToast(action.hint, 'info')
     }
+    // Two readings disagree: send the person to the numbers, not into a
+    // parameter validation that cannot know which reading is right.
+    if (action.kind === 'crosscheck') return showToast(action.hint, 'info')
     const validation = validateModelParameters(currentModel)
     if (!validation.valid) return showToast(validation.errors.map((item) => item.message).join('；'), 'error')
     if (currentModel.agentRun.dirty) {
@@ -1668,6 +1671,56 @@ function WorkbenchApp({ initialStore, account, workspace, suspended = false }) {
       return false
     }
     finally { if (cadConfirmRef.current === operation) { cadConfirmRef.current = null; if (workspaceIdRef.current === scope) setIsAccepting(false) } }
+  }
+  const confirmCrosscheckReading = async (id, value) => {
+    const run = modelRef.current.agentRun
+    if (!run?.runId || !id) return false
+    if (isAccepting || cadConfirmRef.current) { showToast('正在确认当前模型，请完成后再核对读数。', 'info'); return false }
+    const scope = workspaceIdRef.current, revision = modelInteractionRevisionRef.current
+    const stillCurrent = () => workspaceIdRef.current === scope
+      && modelInteractionRevisionRef.current === revision
+      && modelRef.current.agentRun?.runId === run.runId
+    setIsAccepting(true)
+    let settled = ''
+    try {
+      const result = await cadAgent.resolveCrosscheck({ token: platform.token, runId: run.runId, id, value: value || null })
+      if (!stillCurrent()) return false
+      // The reading record advances a revision without a new plan or entity;
+      // keep the current plan and only replace the run's reading evidence.
+      setModel((current) => {
+        if (current.agentRun?.runId !== run.runId) return current
+        const updated = { ...current, agentRun: { ...current.agentRun, ...result, revision: result.revision,
+          cadPlan: current.cadPlan, dirty: current.agentRun.dirty } }
+        modelRef.current = updated
+        return updated
+      })
+      showToast(value ? `已记录原图确认值：${value}` : '已取消该处确认，请重新核对', 'success')
+      // Recording a reading never changes the model by itself, so the last
+      // confirmation also asks for one turn that rewrites the parameters with
+      // the confirmed values. Without that the build would keep the disputed
+      // number even though a person settled it against the drawing.
+      const rows = result?.sourceTranscription?.crosscheck?.confirmations || []
+      const pending = rows.filter((row) => !(typeof row?.confirmedValue === 'string' && row.confirmedValue.trim())).length
+      if (value && rows.length && pending === 0) {
+        settled = rows.map((row) => `${row.first ?? '—'}/${row.second ?? '—'} → ${row.confirmedValue}`).join('；')
+      }
+    } catch (error) {
+      if (stillCurrent()) showToast(`读数确认未完成：${readableError(error)}`, 'error')
+      return false
+    } finally {
+      if (workspaceIdRef.current === scope) setIsAccepting(false)
+    }
+    // Kept out of the block above on purpose: the reading is already saved, so
+    // a failure to start the follow-up turn must not be reported as a failed
+    // confirmation.
+    if (settled) {
+      try {
+        await sendCadConversation(`双读核对已完成，我按原图逐项确认了这些读数：${settled}。请用这些确认值更新相关建模参数及其尺寸来源，继续完成本轮建模。`)
+      } catch (error) {
+        showToast(`读数已保存，但据此更新建模未开始：${readableError(error)}。可点“核对冲突读数”后重试，或直接继续对话。`, 'error')
+      }
+    }
+    return true
   }
   const sendAiConversation = async (text, filesInput = []) => {
     if (isAccepting || cadConfirmRef.current) { showToast('正在确认当前模型，请完成后再发送。', 'info'); return false }
@@ -2452,6 +2505,14 @@ function WorkbenchApp({ initialStore, account, workspace, suspended = false }) {
     return true
   }
   const openTask = async (task, signal) => {
+    if (signal?.aborted) return false
+    // Returning to the task already held by this workspace is navigation only.
+    // Restoring its saved snapshot would abort the live stream and reset progress.
+    if (task?.runId && drawingJobRef.current?.cadTask?.runId === task.runId) {
+      setActiveMode('3D 建模')
+      setMobileMenuOpen(false)
+      return true
+    }
     if (!canSwitch()) return false
     const scope = workspaceIdRef.current
     const userId = account.session?.user.id
@@ -3884,7 +3945,7 @@ function ModelWorkspace(props) {
       </div>
       <button type="button" className="primary-button" disabled={interactionBusy} onClick={() => { if (chatAttachments.length) runGenerate(); else drawingInputRef.current?.click() }}>{chatAttachments.length ? '重新尝试 AI 分析' : '重新选择原图'}</button>
     </section>}
-    {featureModel && <CadAgentSummary compact showAction={false} model={model} busy={interactionBusy} onConfirm={acceptDrawingData} onAnswer={() => showChat()} />}
+    {featureModel && <CadAgentSummary compact showAction={false} model={model} busy={interactionBusy} onConfirm={acceptDrawingData} onConfirmReading={confirmCrosscheckReading} onAnswer={() => showChat()} />}
     {!featureModel && evidence && <section className="review-banner needs-review" data-testid="workbench-review">
       <div className="review-banner-icon">!</div>
       <div className="review-banner-copy">
@@ -3952,7 +4013,7 @@ function ModelWorkspace(props) {
       <div className="inspector-heading"><b>参数与检查</b><button type="button" aria-label="关闭参数与检查" onClick={() => { setInspectorOpen(false); setMobilePane('preview') }}>×</button></div>
       <div className="inspector-tabs"><button className={activePanel === '参数' ? 'active' : ''} onClick={() => setActivePanel('参数')}>参数</button><button className={activePanel === '特征' ? 'active' : ''} onClick={() => setActivePanel('特征')}>特征树</button><button className={activePanel === '检查' ? 'active' : ''} onClick={() => setActivePanel('检查')}>检查</button></div>
       {!hasModel && <div className="inspector-empty-state" role="status"><b>{activePanel === '特征' ? '尚无模型特征' : activePanel === '检查' ? '尚无模型可检查' : '尚无模型参数'}</b><p>创建模型后，可在这里查看和编辑{activePanel === '特征' ? '特征' : activePanel === '检查' ? '检查结果' : '尺寸与材料'}。</p></div>}
-      {featureModel && <CadAgentPanel model={model} tab={activePanel} busy={interactionBusy} onParameterChange={updateModel} onConfirm={acceptDrawingData} generation={generation} onAsk={showChat} />}
+      {featureModel && <CadAgentPanel model={model} tab={activePanel} busy={interactionBusy} onParameterChange={updateModel} onConfirm={acceptDrawingData} onConfirmReading={confirmCrosscheckReading} generation={generation} onAsk={showChat} />}
       {hasModel && !featureModel && activePanel === '参数' && <ParameterErrors.Provider value={parameterValidation.errors}><ParameterPanel model={model} modelValid={modelValid} updateModel={updateModel} resetModel={resetModel} drawingJob={drawingJob} disabled={interactionBusy} />{parameterValidation.errors.length > 0 && <div className="parameter-errors" role="status">{parameterValidation.errors.map((error) => <p className="parameter-error" key={error.field + error.message}>{error.message}</p>)}</div>}</ParameterErrors.Provider>}
       {hasModel && !featureModel && activePanel === '特征' && <FeaturePanel features={features} selectedFeature={selectedFeature} setSelectedFeature={setSelectedFeature} onAddFeature={() => showChat('请说明当前配方支持的特征修改，并帮我调整')} />}
       {hasModel && !featureModel && activePanel === '检查' && <CheckPanel model={model} modelValid={modelValid} showToast={showToast} backend={backend} generation={generation} drawingJob={drawingJob} generateFromDrawing={generateFromDrawing} acceptDrawingData={acceptDrawingData} setActiveMode={setActiveMode} busy={isGenerating || isAccepting || isChecking} checkResult={checkResult} onRunChecks={runModelChecks} parameterErrors={parameterValidation.errors} />}
