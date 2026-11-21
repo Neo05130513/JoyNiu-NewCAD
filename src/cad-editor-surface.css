@@ -131,3 +131,94 @@
 .ce-is-sketch .ce-ribbon {z-index:12}
 
 @media(max-width:900px){.ce-header .ce-home{display:block!important;flex-shrink:0;white-space:nowrap;padding:5px 7px}.ce-header .ce-document-name{display:none}}
+
+/* Let full-size ribbon commands flow to the next row before the editor clips them. */
+@media (min-width:701px) {
+  .cad-editor:not(.ce-is-sketch) .ce-ribbon {
+    flex:0 0 auto;
+    height:auto;
+    flex-wrap:wrap;
+    overflow:visible;
+  }
+  .ce-tool-menu[open]>div {position:absolute;top:100%;left:0}
+}
+@media (max-width:700px) {
+  .ce-tool-menu[open]>div {
+    position:fixed;
+    top:94px;
+    left:6px;
+    right:6px;
+    max-height:calc(100dvh - 100px);
+    overflow-y:auto;
+  }
+}
+/* A measurement stays alongside the viewport so the entire fitted model remains pickable. */
+@media (max-width:1280px) {
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) {
+    display:flex;
+    flex-direction:row-reverse;
+  }
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"])>div:has(>.cad-model-viewport) {
+    flex:1 1 0;
+    min-width:0;
+    min-height:0;
+  }
+  .ce-canvas-area>.ce-floating[aria-label="测量"] {
+    position:relative;
+    inset:auto;
+    flex:0 0 clamp(160px,20vw,228px);
+    width:auto;
+    max-width:none;
+    max-height:none;
+    border:0;
+    border-right:1px solid var(--ce-line);
+    border-radius:0;
+    box-shadow:none;
+  }
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) .cmv-viewcube {
+    top:5px;
+    right:6px;
+    width:auto;
+    flex-direction:row;
+    transform:none;
+    border:1px solid var(--ce-line);
+    border-radius:4px;
+    background:#fff;
+  }
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) .cmv-cube-faces {
+    display:flex;
+    width:auto;
+    height:auto;
+    filter:none;
+  }
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) .cmv-cube-faces button,
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) .cmv-iso {
+    position:static;
+    clip-path:none;
+    width:auto;
+    height:auto;
+    min-height:30px;
+    margin:0;
+    padding:4px 8px;
+    font-size:11px;
+  }
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) .cmv-navigation {
+    top:auto;
+    bottom:34px;
+    left:auto;
+    right:6px;
+    flex-direction:row;
+    justify-content:space-evenly;
+  }
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) .cmv-navigation i {display:none}
+}
+@media (max-width:700px) {
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) {flex-direction:column}
+  .ce-canvas-area>.ce-floating[aria-label="测量"] {
+    flex-basis:clamp(120px,30%,198px);
+    border-right:0;
+    border-top:1px solid var(--ce-line);
+  }
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) .cmv-navigation {left:4px;right:4px}
+  .ce-canvas-area:has(>.ce-floating[aria-label="测量"]) .cmv-triad {bottom:80px}
+}

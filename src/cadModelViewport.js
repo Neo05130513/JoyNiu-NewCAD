@@ -140,13 +140,60 @@ export function createCadTopologyScene(payload, { selectionOnly = false } = {}) 
     if (!face) return null
     return { kind: 'face', id: face.id, index: face.selector.index, selector: { ...face.selector }, point: hit.point.toArray(), worldPoint: hit.point.toArray(), surfaceType: face.surfaceType, plane: cadPlaneForFace(face) }
   }
+  function measurementHit(ray, intersections, faceHit, tolerance) {
+    const maxDepth = faceHit ? faceHit.distance + tolerance * 1.6 : Infinity
+    const candidates = intersections.filter(hit => hit.distance <= maxDepth)
+    let corner = null
+    const epsilon = extent * 1e-8
+    for (const hit of candidates) {
+      const edge = hit.object.userData.cadEdge
+      const start = new THREE.Vector3().fromArray(edge.points)
+      const end = new THREE.Vector3().fromArray(edge.points, edge.points.length - 3)
+      if (start.distanceTo(end) <= epsilon) continue // A closed curve's seam is not an endpoint.
+      for (const point of [start, end]) {
+        const offset = ray.distanceToPoint(point)
+        const depth = point.clone().sub(ray.origin).dot(ray.direction)
+        if (offset > tolerance || depth < 0 || depth > maxDepth) continue
+        if (!corner || offset < corner.offset - epsilon ||
+            (Math.abs(offset - corner.offset) <= epsilon && depth < corner.depth)) {
+          corner = { edge, point, offset, depth }
+        }
+      }
+    }
+    const nearest = candidates.sort((a,b) => {
+      const delta = ray.distanceToPoint(a.point) - ray.distanceToPoint(b.point)
+      return Math.abs(delta) > epsilon ? delta : a.distance - b.distance
+    })[0]
+    if (corner || nearest) {
+      let edge = corner?.edge || nearest.object.userData.cadEdge
+      const point = (corner?.point || nearest.point).clone()
+      if (corner) {
+        // At a cylinder seam the same vertex belongs to both a straight edge and a rim.
+        const rims = new Set(candidates.map(hit => hit.object.userData.cadEdge).filter(candidate => {
+          if (candidate.curveType !== 'CIRCLE') return false
+          return [0, candidate.points.length - 3].some(offset =>
+            point.distanceTo(new THREE.Vector3().fromArray(candidate.points, offset)) <= epsilon)
+        }))
+        if (rims.size === 1) edge = rims.values().next().value
+      }
+      if (!corner && edge.curveType === 'CIRCLE' && vector(edge.center) && vector(edge.normal) && edge.radiusMm > 0) {
+        // The hit is on a tessellation chord. Return a point on the CAD circle.
+        const center = new THREE.Vector3(...edge.center), normal = new THREE.Vector3(...edge.normal)
+        point.sub(center).projectOnPlane(normal).setLength(edge.radiusMm).add(center)
+      }
+      return {kind:'edge', id:edge.id, index:edge.selector.index, selector:{...edge.selector},
+        point:point.toArray(), worldPoint:point.toArray(), snap:corner ? 'vertex' : 'edge'}
+    }
+    return faceHit ? {...hitForFace(faceHit), snap:'face'} : null
+  }
   function pick(raycaster, pickKind = 'all', tolerance = extent / 250) {
-    if (payload.allBodiesHidden || !['face', 'edge', 'all'].includes(pickKind)) return null
+    if (payload.allBodiesHidden || !['face', 'edge', 'all', 'measure'].includes(pickKind)) return null
     group.updateMatrixWorld(true)
     const faceHit = raycaster.intersectObject(mesh, false)[0]
     if (pickKind !== 'face') {
       raycaster.params.Line.threshold = Math.max(tolerance, extent * 1e-7)
       const edges = raycaster.intersectObjects(edgeObjects.filter(line=>!line.userData.cadEdge.hidden), false)
+      if (pickKind === 'measure') return measurementHit(raycaster.ray, edges, faceHit, tolerance)
       const edgeHit = edges.find(hit => !faceHit || hit.distance <= faceHit.distance + Math.max(tolerance * 1.6, extent * 1e-6))
       if (edgeHit) {
         const edge = edgeHit.object.userData.cadEdge

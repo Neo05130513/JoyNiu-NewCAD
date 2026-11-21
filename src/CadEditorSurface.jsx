@@ -32,6 +32,37 @@ function Tool({icon,label,onClick,disabled,children}) {
 function ToolItem({children,onClick,disabled}) { return <button disabled={disabled} onClick={event=>{if(disabled){event.preventDefault();return}event.currentTarget.closest('details').open=false;onClick()}}>{children}</button> }
 function Panel({title,children,onClose,className=''}) { return <section className={`ce-floating ${className}`} aria-label={title}><header><b>{title}</b><button aria-label={`关闭${title}`} onClick={onClose}>×</button></header>{children}</section> }
 const number = value => Number.isFinite(value) ? Number(value.toFixed(3)) : '—'
+function MeasurementPanel({hits,geometry,inspection,onReset,onClose}) {
+  const last=hits.at(-1)
+  const entity = last?.kind==='edge' ? geometry?.edges?.find(edge=>edge.id===last.id) : geometry?.faces?.find(face=>face.id===last?.id)
+  const length = last?.kind==='edge' && (last.snap!=='vertex' || entity?.curveType==='CIRCLE') ? entity?.lengthMm : null
+  const radius = entity?.radiusMm
+  const delta = hits.length===2 ? hits[1].worldPoint.map((v,i)=>v-hits[0].worldPoint[i]) : null
+  const distance = delta ? Math.hypot(...delta) : null
+  const bounds = geometry?.bounds
+  const extents = bounds?.min?.length===3 && bounds.max?.length===3 ? bounds.max.map((value,i)=>value-bounds.min[i]) : null
+  const approximate = hits.some(hit=>hit.snap==='face' && !hit.plane || hit.snap==='edge' && !['LINE','CIRCLE'].includes(geometry?.edges?.find(edge=>edge.id===hit.id)?.curveType))
+  let separation=null
+  if (hits.length===2 && hits[0].plane && hits[1].plane && hits[0].id!==hits[1].id) {
+    const [a,b] = hits.map(hit=>hit.plane)
+    if (Math.abs(a.normal.reduce((dot,v,i)=>dot+v*b.normal[i],0))>=1-1e-10)
+      separation=Math.abs(a.normal.reduce((dot,v,i)=>dot+v*(b.origin[i]-a.origin[i]),0))
+  }
+  return <Panel title="测量" onClose={onClose}>
+    <p className="ce-panel-note">点选两个位置测量距离，靠近端点会吸附。点选边可查看边长，点选圆边或圆柱面可查看直径。</p>
+    {distance!==null ? <div className="ce-measure-value"><small>两点直线距离 </small>{approximate?'≈ ':''}{number(distance)} <small>mm</small></div> : <p className="ce-panel-note">已选 {hits.length} / 2 个位置</p>}
+    {hits.map((hit,i)=><p className="ce-measure-point" key={i}>{i?'B':'A'} · {hit.snap==='vertex'?'端点':hit.snap==='edge'?'边上点':hit.plane?'平面点':'曲面近似点'} · {hit.worldPoint.map(number).join('，')}</p>)}
+    {delta&&<div className="ce-measure-detail" aria-label="测点坐标差">B − A（mm）<br/>{delta.map((v,i)=>`Δ${'XYZ'[i]} ${number(v)}`).join(' · ')}</div>}
+    {Number.isFinite(separation)&&<div className="ce-measure-detail">平行面间距 {number(separation)} mm</div>}
+    {(Number.isFinite(length)||Number.isFinite(radius))&&<div className="ce-measure-detail">
+      {Number.isFinite(length)&&<div>边长 {number(length)} mm</div>}
+      {Number.isFinite(radius)&&<div>{last.kind==='face'?'圆柱面':'圆边'}直径 Ø{number(radius*2)} mm · 半径 R{number(radius)} mm</div>}
+    </div>}
+    <button onClick={onReset}>重新选择</button>
+    {extents?.every(Number.isFinite)&&<div className="ce-measure-detail" aria-label="模型总体尺寸">模型总体尺寸（mm）<br/>{extents.map((v,i)=>`${'XYZ'[i]} ${number(v)}`).join(' · ')}</div>}
+    {inspection&&<div className="ce-measure-detail">体积 {number(inspection.volumeMm3)} mm³<br/>实体 {inspection.solidCount} 个</div>}
+  </Panel>
+}
 const selectionFromRefs = feature => {
   const kind = faceOperations.includes(feature?.op) ? 'face' : 'edge', refs = faceOperations.includes(feature?.op) ? feature.faces : feature?.edges
   return Array.isArray(refs) ? refs.filter(ref=>ref?.kind===kind).map(selector=>({kind,id:`${kind}:${selector.index}`,index:selector.index,selector:cloneFeatureValue(selector)})) : []
@@ -72,6 +103,8 @@ export default function CadEditorSurface({draft,record,token,scope,active=true,b
   const baseDraft=transaction?.base||draft
   const selectedInput=currentFeature?.input || transaction?.baseId
   const base=useCadPreview({draft:baseDraft,featureId:selectedInput===baseDraft.plan.result?undefined:selectedInput,token,record,scope,active,enabled:!unavailable,paused:finishing,delay:0,queue:cadPreviewQueue})
+  useEffect(()=>{setMeasurePoints([])},[base.geometry?.geometryVersion])
+  useEffect(()=>{if(entityPanel||pendingSketch)setPanel(current=>current==='measure'?'':current)},[entityPanel,pendingSketch])
   const waitingForSelection = Boolean(currentFeature && (edgeOperations.includes(currentFeature.op) && Array.isArray(currentFeature.edges) && !currentFeature.edges.length || faceOperations.includes(currentFeature.op) && !currentFeature.faces?.length))
   const result=useCadPreview({draft:candidate.draft,token,record,scope,active,enabled:Boolean(transaction&&!sketch&&!unavailable&&!candidate.error&&!waitingForSelection&&!missingInputs),paused:finishing,delay:600,queue:cadPreviewQueue})
   const displayed=transaction&&!sketch&&result.current ? result.geometry : base.current ? base.geometry : null
@@ -190,15 +223,16 @@ export default function CadEditorSurface({draft,record,token,scope,active=true,b
     if(!active)return
     const key=event=>{
       if(event.defaultPrevented)return
-      if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='s'){event.preventDefault();event.stopPropagation();if(transactionRef.current||formulaDraft||entityPanel)setLocalError('请先完成当前操作，再保存模型。');else if(!locked)onSave(true)}
+      if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='s'){event.preventDefault();event.stopPropagation();if(transactionRef.current||formulaDraft||entityPanel)setLocalError('请先完成当前操作，再保存模型。');else if(!locked&&token)onSave(true)}
       if(event.key==='Escape'&&!cancelLocked){event.preventDefault();cancel();setContext(null)}
-      if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='z'&&!locked&&!formulaDraft&&!transactionRef.current&&!['INPUT','TEXTAREA','SELECT'].includes(event.target?.tagName)){
-        event.preventDefault();event.shiftKey?onRedo():onUndo()
+      const shortcut=event.key.toLowerCase()
+      if((event.metaKey||event.ctrlKey)&&['z','y'].includes(shortcut)&&!locked&&!formulaDraft&&!entityPanel&&!transactionRef.current&&!['INPUT','TEXTAREA','SELECT'].includes(event.target?.tagName)){
+        event.preventDefault();shortcut==='y'||event.shiftKey?onRedo():onUndo()
       }
     }
     const unload=event=>{if(transactionRef.current||formulaDraft||entityPanel){event.preventDefault();event.returnValue=''}}
     window.addEventListener('keydown',key);window.addEventListener('beforeunload',unload);return()=>{window.removeEventListener('keydown',key);window.removeEventListener('beforeunload',unload)}
-  },[active,locked,cancelLocked,onUndo,onRedo,onSave,formulaDraft,entityPanel])
+  },[active,token,locked,cancelLocked,onUndo,onRedo,onSave,formulaDraft,entityPanel])
   const onPick=(items,hit)=>{
     if(locked||!base.current||sketch)return
     setSelectedReference(null);setSelectedSketchId(null)
@@ -207,7 +241,7 @@ export default function CadEditorSurface({draft,record,token,scope,active=true,b
     const validHit=hit&&matchingSelections([hit],base.geometry).length?hit:null
     if(transaction?.pickingPath&&validHit?.worldPoint){const path=cloneFeatureValue(currentFeature.path),point=validHit.worldPoint;if(!transaction.pathPicked){path.start=point;path.segments=[]}else path.segments.push({type:'line',to:point});delete path.sketchId;setTransaction(old=>({...patchCadTransaction(old,{...currentFeature,path}),pathPicked:true}));return}
     if(['pmi','plane','axis','point'].includes(entityPanel?.kind)&&validHit?.worldPoint)setPmiPicks(points=>[...points.slice(-3),validHit])
-    if(panel==='measure'&&validHit?.worldPoint)setMeasurePoints(points=>[...points.slice(-1),validHit.worldPoint])
+    if(panel==='measure'){if(validHit?.worldPoint)setMeasurePoints(points=>points.length===1?[points[0],validHit]:[validHit]);return}
     if(pendingSketch&&items.length===1&&validHit?.kind==='face'){
       const face=base.geometry.faces.find(value=>value.id===validHit.id),frame=cadPlaneForFace(face)
       if(frame){startSketch(frame,face);return}
@@ -225,7 +259,7 @@ export default function CadEditorSurface({draft,record,token,scope,active=true,b
     setSelection(items=>items.filter(item=>JSON.stringify(item.selector)!==JSON.stringify(ref)))
   }
   const selectedRefs=faceOperations.includes(currentFeature?.op)?currentFeature.faces:currentFeature?.edges
-  const pickKind=sketch||!base.current?'none':currentFeature&&edgeOperations.includes(currentFeature.op)?'edge':faceOperations.includes(currentFeature?.op)||pendingSketch?'face':'all'
+  const pickKind=sketch||!base.current?'none':panel==='measure'?'measure':currentFeature&&edgeOperations.includes(currentFeature.op)?'edge':faceOperations.includes(currentFeature?.op)||pendingSketch?'face':'all'
   const editorName=(sourceLabel||draft.name||'未命名零件').replace(/ · 编辑模型$/,'')
   const actions = [
     ['extrude','拉伸','profile_extrude',[['profile_revolve','旋转'],['profile_sweep','扫掠'],['profile_loft','放样'],['box','长方体'],['cylinder','圆柱体']]],
@@ -247,7 +281,7 @@ export default function CadEditorSurface({draft,record,token,scope,active=true,b
         {actions.map(([icon,label,op,items])=><Tool key={op} icon={icon} label={label} disabled={!available} onClick={()=>startTool(op)}>{items.map(([value,text])=><ToolItem key={value} disabled={!available} onClick={()=>startTool(value)}>{text}</ToolItem>)}</Tool>)}
         <Tool icon="plane" label="平面" disabled={!available} onClick={()=>{setEntityPanel({kind:'plane'});setPmiPicks([]);setPendingSketch(false)}}>{['axis','point'].map(kind=><ToolItem key={kind} onClick={()=>{setEntityPanel({kind});setPmiPicks([])}}>{kind==='axis'?'轴':'点'}</ToolItem>)}</Tool><Tool icon="surface" label="偏移曲面" disabled={!available} onClick={()=>startTool('surface_offset')}>{[['move_face','移动面'],['surface_boundary','边界混合'],['surface_style','样式曲面'],['surface_join','曲面连接'],['surface_thicken','曲面加厚']].map(([op,label])=><ToolItem key={op} disabled={!available} onClick={()=>startTool(op)}>{label}</ToolItem>)}</Tool>
         <Tool icon="spring" label="螺旋线" disabled={!available} onClick={()=>{setEntityPanel({kind:'helix'});setPmiPicks([])}}/><Tool icon="cube" label="导入实体" disabled={!available} onClick={()=>setEntityPanel({kind:'import'})}/><Tool icon="cube" label="标准件" disabled={!available} onClick={()=>setEntityPanel({kind:'standard'})}/>
-        <Tool icon="measure" label="测量" disabled={locked||Boolean(transaction)} onClick={()=>{showPanel(panel==='measure'?'':'measure');setMeasurePoints([])}}/>
+        <Tool icon="measure" label="测量" disabled={!available||!base.current||Boolean(styledSource?.allBodiesHidden)} onClick={()=>{showPanel(panel==='measure'?'':'measure');setPendingSketch(false);setSelection([]);setMeasurePoints([])}}/>
         <Tool icon="measure" label="PMI" disabled={!available} onClick={()=>{setEntityPanel({kind:'pmi'});setPmiPicks([])}}/><Tool icon="appearance" label="外观" disabled={locked} onClick={()=>showPanel(panel==='appearance'?'':'appearance')}/>
         <div className="ce-ribbon-separator"/>
         <div className="ce-file-tools"><button disabled={locked||Boolean(transaction||formulaDraft||entityPanel)||!record||dirty||record.status!=='built'} onClick={()=>onDownload('step')}><CadEditorIcon name="export" size={16}/>导出 STP</button><button disabled={!available||!pmi.length||!record||dirty} onClick={exportPmi}>导出 PMI 图</button><button disabled={locked||Boolean(transaction||formulaDraft||entityPanel)||!token||(!dirty&&Boolean(record))} onClick={()=>onSave(true)}><CadEditorIcon name="save" size={16}/>保存</button><button disabled={!available||!record||dirty||record.status!=='built'} onClick={()=>setEntityPanel({kind:'pdm'})}><CadEditorIcon name="save" size={16}/>保存到 PDM</button></div>
@@ -261,7 +295,7 @@ export default function CadEditorSurface({draft,record,token,scope,active=true,b
       </div><div className="ce-tree-bottom"><details open><summary>实体 ({bodyCount??'—'})</summary>{!base.geometry?.bodies?.length&&Number.isInteger(bodyCount)&&bodyCount>0&&Array.from({length:bodyCount},(_,i)=><div key={i} role="listitem" aria-label={`实体 ${i+1}`} className="ce-tree-row"><CadEditorIcon name="cube" size={15}/>实体 {i+1}</div>)}{(base.geometry?.bodies||[]).map(body=>{const state=bodyStateFor(draft.plan,body);return <div className="ce-body-actions" key={body.id}><button className="ce-tree-row" onClick={()=>selectBody(body)} onContextMenu={event=>{event.preventDefault();selectBody(body)}}><CadEditorIcon name="cube" size={15}/>{state?.label||`实体 ${body.index+1}`}</button><button aria-label={`${state?.hidden?'显示':'隐藏'}实体 ${body.index+1}`} disabled={!available} onClick={()=>{const next={...cloneFeatureValue(draft),plan:patchBodyState(draft.plan,body,{hidden:!state?.hidden}),changeNote:'修改实体可见性'};onEdit(next)}}>{state?.hidden?'○':'◉'}</button></div>})}</details><details open><summary>曲面 ({surfaces?.length??'—'})</summary>{surfaces?.map(surface=><button key={surface.id} className="ce-tree-row" disabled={!available} onClick={()=>selectSurface(surface)} onDoubleClick={editSurface} title="选择曲面；在特征树中编辑造型"><CadEditorIcon name="surface" size={15}/>{`曲面 ${surface.index+1}`}</button>)}</details><details open><summary>曲线 ({(draft.plan.references||[]).filter(ref=>ref.kind==='helix').length})</summary>{(draft.plan.references||[]).filter(ref=>ref.kind==='helix').map(referenceRow)}</details><details open><summary>PMI ({(draft.plan.annotations||[]).length})</summary>{(draft.plan.annotations||[]).map(note=><div className="ce-entity-list-row" key={note.id}><button className="ce-tree-row" disabled={!available} onClick={()=>{setEntityPanel({kind:'pmi',initial:note});setPmiPicks([])}}>{note.label||note.text||note.id}</button><button aria-label={`删除标注 ${note.id}`} disabled={!available} onClick={()=>deleteEntity('annotations',note.id)}>×</button></div>)}</details><button className="ce-tree-section" disabled={!available} onClick={()=>{setFormulaDraft(cloneFeatureValue(draft.plan.parameters));setPanel('formulas')}}>⌄ 方程式 ({Object.keys(draft.plan.parameters).length})</button><button className="ce-tree-section" onClick={()=>showPanel(panel==='versions'?'':'versions')}>⌄ 历史版本 ({versions.length})</button></div></aside>
       <main className="ce-canvas-area">
         {!treeOpen&&<button className="ce-show-tree" aria-label="展开特征树" onClick={()=>setTreeOpen(true)}>☰</button>}
-        <div hidden={sketch} aria-hidden={sketch||undefined} style={{height:'100%'}}><CadModelViewport documentScope={scope} active={active&&!sketch} geometry={styledDisplay} selectionGeometry={styledSource} annotations={pmi} onCaptureReady={value=>{captureView.current=value}} construction={construction} controlPoints={transaction?.editingGrid&&!locked?currentFeature.points:undefined} onControlPointChange={(row,col,point)=>{if(locked||currentFeature?.op!=='surface_style')return;const points=cloneFeatureValue(currentFeature.points);points[row][col]=point;changeFeature({...currentFeature,points})}} onAnnotationEdit={id=>{if(available){setEntityPanel({kind:'pmi',initial:draft.plan.annotations.find(n=>n.id===id)});setPmiPicks([])}}} selection={selection} onSelect={onPick} pickKind={pickKind} view={view} onView={setView} fallback={fallback} token={token} appearance={appearance} onPlaneSelect={available&&base.current?(frame,face)=>startSketch(frame,face):undefined}/></div>
+        <div hidden={sketch} aria-hidden={sketch||undefined} style={{height:'100%'}}><CadModelViewport documentScope={scope} active={active&&!sketch} geometry={styledDisplay} selectionGeometry={styledSource} annotations={pmi} measurement={panel==='measure'?measurePoints:[]} onCaptureReady={value=>{captureView.current=value}} construction={construction} controlPoints={transaction?.editingGrid&&!locked?currentFeature.points:undefined} onControlPointChange={(row,col,point)=>{if(locked||currentFeature?.op!=='surface_style')return;const points=cloneFeatureValue(currentFeature.points);points[row][col]=point;changeFeature({...currentFeature,points})}} onAnnotationEdit={id=>{if(available){setEntityPanel({kind:'pmi',initial:draft.plan.annotations.find(n=>n.id===id)});setPmiPicks([])}}} selection={selection} onSelect={onPick} pickKind={pickKind} view={view} onView={setView} fallback={fallback} token={token} appearance={appearance} onPlaneSelect={panel!=='measure'&&available&&base.current?(frame,face)=>startSketch(frame,face):undefined}/></div>
         {sketch&&<FeatureSketchEditor key={`${scope}:${transaction.id}`} active={active} variant="canvas" toolbarHost={sketchToolbarHost} feature={editorSketch} parameters={transaction.draft.plan.parameters} onChange={(feature,parameters)=>{if(!locked)setTransaction(old=>patchCadSketch(old,feature,parameters))}} disabled={locked}/>}
         {missingInputs&&!localError&&!error&&<div className="ce-notice" role="status">{missingInputs}</div>}
         {selectedSketchId&&!transaction&&<div className="ce-notice" role="status">{draft.plan.sketches?.some(s=>s.id===selectedSketchId)?'已选择独立草图；点击拉伸、旋转或扫掠创建使用此草图的新特征。':`已选择“${tree.find(item=>item.id===selectedSketchId)?.label}”的草图；点击拉伸或旋转修改其所属特征。`}</div>}
@@ -287,7 +321,7 @@ export default function CadEditorSurface({draft,record,token,scope,active=true,b
         {panel==='formulas'&&formulaDraft&&<Panel title="方程式" className="ce-wide-panel" onClose={cancelLocked?()=>{}:cancel}><fieldset disabled={locked}><ParameterEditor parameters={formulaDraft} onChange={setFormulaDraft}/></fieldset><footer><button className="ce-done" disabled={locked||!token} onClick={finish}>{completionLabel}</button><button disabled={cancelLocked} onClick={cancel}>取消</button></footer></Panel>}
         {panel==='appearance'&&<Panel title="外观" onClose={()=>setPanel('')}><label className="ce-setting">显示方式<select value={appearance} onChange={event=>setAppearance(event.target.value)}><option value="shaded">着色并显示边线</option><option value="wireframe">线框</option></select></label></Panel>}
         {panel==='settings'&&<Panel title="设置" onClose={()=>setPanel('')}><label className="ce-setting">单位<span>毫米 (mm)</span></label><label className="ce-setting">特征树<input type="checkbox" checked={treeOpen} onChange={event=>setTreeOpen(event.target.checked)}/></label><p className="ce-panel-note">双击特征或草图进入编辑。滚轮缩放，拖动旋转，Shift 拖动平移。Esc 取消当前操作。</p></Panel>}
-        {panel==='measure'&&<Panel title="测量" onClose={()=>setPanel('')}><p className="ce-panel-note">点击模型上的两个位置测量直线距离。</p>{measurePoints.length===2?<div className="ce-measure-value">{number(Math.hypot(...measurePoints[0].map((value,i)=>value-measurePoints[1][i])))} <small>mm</small></div>:<p className="ce-panel-note">已选 {measurePoints.length} / 2 个位置</p>}{measurePoints.map((point,index)=><p className="ce-measure-point" key={index}>{index?'B':'A'} · {point.map(number).join('，')}</p>)}<button onClick={()=>setMeasurePoints([])}>重新选择</button>{record?.inspection&&<div className="ce-measure-detail">体积 {number(record.inspection.volumeMm3)} mm³<br/>实体 {record.inspection.solidCount} 个</div>}</Panel>}
+        {panel==='measure'&&<MeasurementPanel hits={measurePoints} geometry={base.geometry} inspection={base.geometry?.inspection||(!dirty?record?.inspection:null)} onReset={()=>{setMeasurePoints([]);setSelection([])}} onClose={()=>setPanel('')}/>}
         {panel==='versions'&&<Panel title="历史版本" className="ce-wide-panel" onClose={()=>setPanel('')}>{versions.length?versions.map(version=><div className="ce-version" key={version.revision}><span>r{version.revision} · {version.status==='built'?'已完成':'草稿'}<small>{version.changeNote}</small></span>{version.status==='built'&&<button disabled={locked} onClick={()=>onDownload('step',{...record,revision:version.revision})}>STP ↓</button>}<button disabled={!available||version.revision===record?.revision} onClick={()=>onRestore(version.revision)}>恢复</button></div>):<p className="ce-panel-note">完成首次保存后显示历史版本。</p>}</Panel>}
         {panel==='documents'&&<Panel title="图档列表" className="ce-wide-panel" onClose={()=>setPanel('')}>{Array.isArray(documents) ? documents.length ? documents.map(item=><button className="ce-document-choice" key={`${item.projectId}:${item.fileId}`} disabled={locked} onClick={()=>navigate(()=>{onOpenDocument?.(item);setPanel('')})}><CadEditorIcon name="cube" size={16}/>{item.name}<span>{item.status==='empty'?'新图档':item.status==='draft'?'草稿':'可编辑'}</span></button>) : <p className="ce-panel-note">当前项目没有可编辑图档。</p> : saved.filter(item=>!sourceFileId||item.fileId===sourceFileId).map(item=><button className="ce-document-choice" key={item.id} onClick={()=>navigate(()=>{onLoad(item.id);setPanel('')})}><CadEditorIcon name="cube" size={16}/>{item.name}<span>r{item.revision}</span></button>)}</Panel>}
         {context&&<Panel title="特征操作" onClose={()=>setContext(null)}><button className="ce-context-action" disabled={!available} onClick={()=>editFeature(context)}>编辑特征</button>{tree.find(item=>item.id===context)?.hasSketch&&<button className="ce-context-action" disabled={!available} onClick={()=>editFeature(context,'sketch')}>编辑草图</button>}<button className="ce-context-action" disabled={!available} onClick={()=>run(()=>onEdit(moveFeature(draft,context,-1)))}>向上移动</button><button className="ce-context-action" disabled={!available} onClick={()=>run(()=>onEdit(moveFeature(draft,context,1)))}>向下移动</button><button className="ce-context-action" disabled={!available} onClick={()=>run(()=>onEdit(deleteFeature(draft,context)))}>删除特征</button></Panel>}

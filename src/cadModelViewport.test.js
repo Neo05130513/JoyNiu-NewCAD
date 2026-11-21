@@ -197,3 +197,24 @@ test('viewport exposes CAD controls and offers sketch creation only for a curren
   const fallback = renderToStaticMarkup(React.createElement(Viewport, { fallback: '/model.glb' }))
   assert.match(fallback, /此预览仅供查看/); assert.ok(!fallback.includes('在所选平面创建草图'))
 })
+
+test('measurement snaps near the visible CAD endpoints and uses the exact bore radius', () => {
+  const geometry = structuredClone(fixture.result)
+  const rim = geometry.edges.find(edge => edge.id === 'edge:9')
+  Object.assign(rim, {curveType:'CIRCLE', radiusMm:3, center:[10,8,10], normal:[0,0,1]})
+  const topology = createCadTopologyScene(geometry)
+  try {
+    const first = topology.pick(ray([0.14, 0.16, 50]), 'measure', 0.4)
+    const second = topology.pick(ray([19.81, 0.17, 50]), 'measure', 0.4)
+    assert.deepEqual(first.worldPoint, [0,0,10])
+    assert.deepEqual(second.worldPoint, [20,0,10])
+    assert.equal(first.snap, 'vertex')
+    const onRim = topology.pick(ray([10,11,50]), 'measure', 0.4)
+    assert.equal(onRim.id, rim.id); assert.equal(onRim.snap, 'edge')
+    approximately(Math.hypot(onRim.worldPoint[0]-10, onRim.worldPoint[1]-8), 3)
+    const seam = topology.pick(ray([33,8,30], [-1,0,-1]), 'measure', 0.4)
+    assert.equal(seam.snap, 'vertex'); assert.equal(seam.id, rim.id)
+    const onFace = topology.pick(ray([2,3,50]), 'measure', 0.4)
+    assert.equal(onFace.snap, 'face'); assert.deepEqual(onFace.worldPoint, [2,3,10])
+  } finally { topology.dispose() }
+})

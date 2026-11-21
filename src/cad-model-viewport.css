@@ -41,3 +41,8 @@
   .cad-model-viewport .cmv-error { top:10px; left:10px; max-width:calc(100% - 118px); }
   .cad-model-viewport .cmv-preview-note { left:10px; top:10px; max-width:calc(100% - 122px); font-size:10px; }
 }
+
+.cmv-pmi-overlay .cmv-measure-overlay polyline { stroke:#126b64;stroke-width:2;stroke-dasharray:6 3; }
+.cmv-measure-overlay circle { fill:#126b64;stroke:white;stroke-width:1.5; }
+.cmv-measure-overlay text { font:bold 13px sans-serif;fill:#125b54;paint-order:stroke;stroke:white;stroke-width:3px; }
+.cmv-measure-overlay [data-measure-hover] { fill:none;stroke:#16746a;stroke-width:2; }

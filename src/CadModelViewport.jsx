@@ -54,7 +54,7 @@ async function fallbackObject(fallback, token, signal) {
  * fallback is a GLB URL/blob only: it cannot provide editable topology.
  * documentScope resets framing only when the active account/document changes.
  */
-export default function CadModelViewport({ geometry, selectionGeometry, selection = [], onSelect, pickKind = 'all', view = 'iso', onView, active = true, fallback, previewHint, token, onPlaneSelect, appearance = 'shaded', wireframe = false, className = '', documentScope, annotations = [], onAnnotationEdit, construction = [],controlPoints,onControlPointChange,onCaptureReady }) {
+export default function CadModelViewport({ geometry, selectionGeometry, selection = [], onSelect, pickKind = 'all', view = 'iso', onView, active = true, fallback, previewHint, token, onPlaneSelect, appearance = 'shaded', wireframe = false, className = '', documentScope, annotations = [], measurement = [], onAnnotationEdit, construction = [],controlPoints,onControlPointChange,onCaptureReady }) {
   const host = useRef(null), triad = useRef(null), runtime = useRef(null), latest = useRef(null)
   const cameraSnapshot = useRef(null)
   const annotationHost = useRef(null)
@@ -65,7 +65,7 @@ export default function CadModelViewport({ geometry, selectionGeometry, selectio
   const display = geometry || selectionGeometry
   const fallbackUrl = typeof fallback === 'string' ? fallback : fallback?.glbUrl || fallback?.url
   const displayStyle = wireframe || appearance === 'wireframe' ? 'wireframe' : 'shaded'
-  latest.current = { selection, onSelect, pickKind, onView, active, token: token || fallback?.token, view: localView, navigation, displayStyle, annotations, construction,controlPoints,onControlPointChange,onCaptureReady }
+  latest.current = { selection, onSelect, pickKind, onView, active, token: token || fallback?.token, view: localView, navigation, displayStyle, annotations, measurement, construction,controlPoints,onControlPointChange,onCaptureReady }
   const selectionKey = JSON.stringify(selection.map(value => [cadSelectionKey(value), value.selector?.geometryVersion, value.selector?.signature]))
   const selectedFace = (Array.isArray(source?.faces) ? source.faces : []).find(face => face.selector && selection.some(value => value.kind === 'face' && value.id === face.id && (!value.selector || (value.selector.geometryVersion === source.geometryVersion && value.selector.signature === face.selector.signature))))
   const selectedPlane = cadPlaneForFace(selectedFace)
@@ -76,7 +76,7 @@ export default function CadModelViewport({ geometry, selectionGeometry, selectio
     const initialView = cadCameraPreset(latest.current.view) ? latest.current.view : 'iso'
     if (!cameraSnapshot.current) setLocalView(initialView)
     const abort = new AbortController(), element = host.current
-    let scene, camera, renderer, controls, topology, fallbackRoot, helperRoot, helperHandles=[], dragHandle=null, observer, frame, disposed = false, pointer = null
+    let scene, camera, renderer, controls, topology, fallbackRoot, helperRoot, measureHover, helperHandles=[], dragHandle=null, observer, frame, disposed = false, pointer = null
     const remove = []
     setLoading(Boolean(display || fallback)); setError(''); setHover(null); setRenderReady(false)
     function listen(target, event, handler, options) { target.addEventListener(event, handler, options); remove.push(() => target.removeEventListener(event, handler, options)) }
@@ -97,6 +97,19 @@ export default function CadModelViewport({ geometry, selectionGeometry, selectio
       if (!visible() || !renderer) return
       controls.update(); axisDirections(); renderer.render(scene, camera)
       const project = point => { const p = new THREE.Vector3(...point).project(camera); return [(p.x+1)*element.clientWidth/2,(1-p.y)*element.clientHeight/2,p.z] }
+      if (latest.current.pickKind === 'measure') {
+        const projected = latest.current.measurement.map(hit => project(hit.worldPoint))
+        projected.forEach(([x,y], i) => annotationHost.current?.querySelector(`[data-measure-point="${i}"]`)?.setAttribute('transform', `translate(${x} ${y})`))
+        annotationHost.current?.querySelector('[data-measure-line]')?.setAttribute('points', projected.map(p=>p.slice(0,2).join(',')).join(' '))
+        const marker = annotationHost.current?.querySelector('[data-measure-hover]')
+        if (marker) {
+          marker.style.visibility = measureHover ? 'visible' : 'hidden'
+          if (measureHover) {
+            const [x,y] = project(measureHover.worldPoint)
+            marker.setAttribute('cx', x); marker.setAttribute('cy', y)
+          }
+        }
+      }
       for (const note of latest.current.annotations) {
         const node = annotationHost.current?.querySelector(`[data-pmi="${note.id}"]`), line = annotationHost.current?.querySelector(`[data-pmi-line="${note.id}"]`)
         const position = project(note.position)
@@ -181,7 +194,8 @@ export default function CadModelViewport({ geometry, selectionGeometry, selectio
         return topology.pick(raycaster, latest.current.pickKind, cadPickTolerance(camera, rect.height))
       }
       function updateHover(hit) {
-        if (cadSelectionKey(hit) === cadSelectionKey(hovered)) return
+        measureHover = latest.current.pickKind === 'measure' ? hit : null
+        if (cadSelectionKey(hit) === cadSelectionKey(hovered) && hit?.snap === hovered?.snap) return
         hovered = hit; setHover(hit); repaint()
         renderer.domElement.style.cursor = hit ? 'pointer' : latest.current.navigation === 'pan' ? 'grab' : 'default'
       }
@@ -241,7 +255,10 @@ export default function CadModelViewport({ geometry, selectionGeometry, selectio
 
   return <section className={`cad-model-viewport ${className}`} aria-label="CAD 模型画布">
     <div ref={host} className="cmv-canvas" />
-    <div ref={annotationHost} className="cmv-pmi-overlay" aria-label="三维 PMI 标注">{(controlPoints||[]).flatMap((row,r)=>row.map((_point,c)=><span key={`${r}-${c}`} data-grid-control={`${r}-${c}`} className="cmv-grid-handle-marker" aria-hidden="true"/>))}<svg aria-hidden="true">{annotations.map(note=><polyline key={note.id} data-pmi-line={note.id}/>)}</svg>{annotations.map(note=><button key={note.id} data-pmi={note.id} className="cmv-pmi-label" title="双击编辑标注" onDoubleClick={()=>onAnnotationEdit?.(note.id)}>{note.displayText}</button>)}</div>
+    <div ref={annotationHost} className="cmv-pmi-overlay" aria-label="三维 PMI 标注">{(controlPoints||[]).flatMap((row,r)=>row.map((_point,c)=><span key={`${r}-${c}`} data-grid-control={`${r}-${c}`} className="cmv-grid-handle-marker" aria-hidden="true"/>))}<svg aria-hidden="true">{annotations.map(note=><polyline key={note.id} data-pmi-line={note.id}/>)}{pickKind==='measure'&&<g className="cmv-measure-overlay">
+      <polyline data-measure-line=""/>{measurement.map((_hit,i)=><g key={i} data-measure-point={i}><circle r="4"/><text x="8" y="-7">{i?'B':'A'}</text></g>)}
+      <circle data-measure-hover="" r="6" visibility="hidden"/>
+    </g>}</svg>{annotations.map(note=><button key={note.id} data-pmi={note.id} className="cmv-pmi-label" title="双击编辑标注" onDoubleClick={()=>onAnnotationEdit?.(note.id)}>{note.displayText}</button>)}</div>
     <div className="cmv-viewcube" aria-label="标准视角">
       <div className="cmv-cube-faces"><button type="button" className="cmv-cube-top" aria-label="上视图" aria-pressed={localView === 'top'} disabled={!renderReady} onClick={() => chooseView('top')}>上</button><button type="button" className="cmv-cube-front" aria-label="前视图" aria-pressed={localView === 'front'} disabled={!renderReady} onClick={() => chooseView('front')}>前</button><button type="button" className="cmv-cube-right" aria-label="右视图" aria-pressed={localView === 'right'} disabled={!renderReady} onClick={() => chooseView('right')}>右</button></div>
       <button type="button" className="cmv-iso" aria-pressed={localView === 'iso'} disabled={!renderReady} onClick={() => chooseView('iso')}>等轴测</button>
