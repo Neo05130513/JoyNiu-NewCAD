@@ -15,18 +15,22 @@ await mkdir(output, { recursive: true })
 const browser = await chromium.launch({ headless: true, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl'] })
 const context = await browser.newContext({ viewport: { width: 1440, height: 980 }, acceptDownloads: true })
 const page = await context.newPage(), requests = [], errors = []
+const finishButton = page.getByRole('button', { name: /^完成(?:（等待预览）)?$/ })
 page.on('response', response => { const url = new URL(response.url()); if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, method: response.request().method(), status: response.status() }) })
 page.on('pageerror', error => errors.push(error.message))
 const shot = name => page.screenshot({ path: resolve(output, name) })
 const details = record => ({ id: record.id, revision: record.revision, fileId: record.fileId, name: record.name, inspection: record.inspection, plan: record.plan })
 async function actionResponse(path, action, status = 200) {
-  const pending = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'POST', { timeout: 180000 })
-  await action(); const response = await pending, value = await response.json()
+  const [response] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'POST', { timeout: 180000 }),
+    action(),
+  ])
+  const value = await response.json()
   assert.equal(response.status(), status, JSON.stringify(value.detail || value))
   return value
 }
 async function finish() {
-  const record = await actionResponse('/api/cad/features/commit', () => page.getByRole('button', { name: '完成', exact: true }).click())
+  const record = await actionResponse('/api/cad/features/commit', () => finishButton.click())
   await page.getByText(`已保存 r${record.revision}`, { exact: true }).waitFor({ timeout: 30000 })
   assert.equal(record.inspection.stepReadback.valid, true)
   return record
@@ -48,7 +52,7 @@ try {
   await page.getByLabel('导入实体名称').fill('验收-导入PDM')
   await shot('01-import-form.png')
   await actionResponse('/api/cad/designs/imports', () => page.getByRole('button', { name: '导入并开始编辑', exact: true }).click(), 201)
-  await page.getByRole('button', { name: '完成', exact: true }).waitFor({ timeout: 60000 }); await shot('02-import-preview.png')
+  await finishButton.waitFor({ timeout: 60000 }); await shot('02-import-preview.png')
   const imported = await finish()
   assert.deepEqual(imported.inspection.bbox.size, [20, 16, 10]); assert.equal(imported.plan.features[0].op, 'import_step')
   await page.getByRole('button', { name: '标准件', exact: true }).click()

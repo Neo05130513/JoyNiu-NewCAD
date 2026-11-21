@@ -15,6 +15,6 @@
     "react": "latest",
     "react-dom": "latest",
     "three": "^0.180.0",
-    "vite": "latest"
+    "vite": "8.2.4"
   }
 }

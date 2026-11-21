@@ -63,7 +63,10 @@ RUN sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/
 WORKDIR /opt/joyniu-api
 COPY apps/api/pyproject.toml apps/api/README.md ./
 COPY apps/api/app ./app
-RUN python -m pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" ".[geometry,ocr,dwg,pdf,image,payment]"
+RUN python -c "import tomllib; pins = tomllib.load(open('pyproject.toml', 'rb'))['project']['optional-dependencies']['production']; print(*pins, sep='\n')" > /tmp/production-pins.txt \
+    && python -m pip install --no-cache-dir --only-binary=:all: --index-url "${PIP_INDEX_URL}" -r /tmp/production-pins.txt \
+    && python -m pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" ".[geometry,ocr,dwg,pdf,image,payment,production]" \
+    && python -m pip check && rm /tmp/production-pins.txt
 
 COPY --from=dwg-builder /out/dwgread /out/dwg2dxf /out/dxf2dwg /out/joyniu-native-dwg-adapter /usr/local/bin/
 RUN dwgread --version && dxf2dwg --version && joyniu-native-dwg-adapter --version

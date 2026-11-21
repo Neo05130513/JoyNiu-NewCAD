@@ -2,6 +2,9 @@ ARG CAD_API_IMAGE=joyniu-cad-api
 FROM ${CAD_API_IMAGE}
 
 USER 0:0
+COPY apps/api/pyproject.toml /tmp/codex-runtime.toml
+RUN python -c "import tomllib; from importlib.metadata import version; from pip._vendor.packaging.requirements import Requirement; pins = tomllib.load(open('/tmp/codex-runtime.toml','rb'))['project']['optional-dependencies']['production']; requirements = map(Requirement, pins); assert all(r.specifier.contains(version(r.name)) for r in requirements), 'Rebuild the API base with current production dependencies'" \
+    && python -m pip check && rm /tmp/codex-runtime.toml
 COPY deploy/install_codex.py /tmp/install_codex.py
 RUN python /tmp/install_codex.py && rm /tmp/install_codex.py && /usr/local/bin/codex --version
 COPY apps/api/app ./app

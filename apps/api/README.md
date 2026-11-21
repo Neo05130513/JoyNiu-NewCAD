@@ -6,6 +6,8 @@ bracket checks, and emits STEP and GLB artifacts.
 
 ## Run locally
 
+The OCR, DWG and PDF extras require Python 3.11 or newer for Pillow 13. The production image uses Python 3.12.
+
 ~~~bash
 cd apps/api
 python3 -m venv .venv
@@ -43,6 +45,13 @@ converter as described below as well.
 
 OpenAPI is available at http://localhost:8010/docs and
 http://localhost:8010/redoc (the JSON schema is at `/openapi.json`).
+
+Manual feature previews allow 45 seconds of worker execution by default. For
+larger models, set `JOYNIU_CAD_PREVIEW_TIMEOUT_SECONDS=90` before starting the
+API. The value must be between 30 and 110 seconds, inclusive; invalid values
+stop initialization. Restart the API after changing this setting. The upper
+bound stays below the browser's 120-second preview request timeout. Commit
+and build worker deadlines remain 120 seconds.
 
 ## Health and engine state
 

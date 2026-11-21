@@ -21,6 +21,36 @@ def draft():
                      {"id": "cup", "op": "shell", "input": "block", "thickness": -1, "faces": ["maxZ"]}], "result": "cup"}}
 
 
+@pytest.mark.parametrize("configured,expected", [(None, 45), ("30", 30), ("90", 90), ("90.5", 90.5), ("110", 110)])
+def test_preview_uses_bounded_configured_worker_timeout_without_saving_version(tmp_path, monkeypatch, configured, expected):
+    if configured is None:
+        monkeypatch.delenv("JOYNIU_CAD_PREVIEW_TIMEOUT_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("JOYNIU_CAD_PREVIEW_TIMEOUT_SECONDS", configured)
+    calls = []
+
+    def preview(plan, destination, **kwargs):
+        calls.append(kwargs)
+        return {"status": "succeeded", "valid": True, "artifacts": {}}
+
+    store = CadFeatureWorkspace(tmp_path, preview_executor=preview)
+    result = store.preview("alice", draft())
+    assert len(calls) == 1
+    assert calls[0]["timeout_seconds"] == expected
+    assert calls[0]["persist_topology"] is True
+    assert result["scope"] == "transaction_preview"
+    assert store.list("alice") == []
+
+
+@pytest.mark.parametrize("configured", ["29.99", "110.01", "nan", "inf", "-inf", "", "invalid"])
+def test_preview_rejects_invalid_timeout_before_creating_workspace(tmp_path, monkeypatch, configured):
+    monkeypatch.setenv("JOYNIU_CAD_PREVIEW_TIMEOUT_SECONDS", configured)
+    root = tmp_path / "manual"
+    with pytest.raises(ValueError, match="JOYNIU_CAD_PREVIEW_TIMEOUT_SECONDS.*30.*110"):
+        CadFeatureWorkspace(root)
+    assert not root.exists()
+
+
 def test_owned_immutable_versions_and_conflict_preserve_drafts(tmp_path):
     store = CadFeatureWorkspace(tmp_path)
     created = store.save("alice", draft())

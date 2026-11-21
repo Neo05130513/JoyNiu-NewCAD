@@ -5,6 +5,7 @@ import copy
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,6 +21,19 @@ _ID = re.compile(r"feature_[a-f0-9]{32}\Z")
 _PREVIEW_ID = re.compile(r"preview_[a-f0-9]{32}\Z")
 _SLOTS = threading.BoundedSemaphore(2)
 _COMMIT_ADMISSION_TIMEOUT_SECONDS = 5.0
+
+
+def _preview_timeout_seconds():
+    name = "JOYNIU_CAD_PREVIEW_TIMEOUT_SECONDS"
+    try:
+        value = float(os.environ.get(name, "45"))
+    except ValueError:
+        raise ValueError(f"{name} must be a number between 30 and 110 seconds.") from None
+    # Keep the worker deadline below the client's 120-second preview timeout.
+    # This comparison also rejects non-finite values, including NaN.
+    if not 30 <= value <= 110:
+        raise ValueError(f"{name} must be a number between 30 and 110 seconds.")
+    return value
 
 
 class FeatureWorkspaceError(ValueError):
@@ -88,6 +102,7 @@ def _text(value, label, limit):
 
 class CadFeatureWorkspace:
     def __init__(self, root, *, source_store=None, design_store=None, executor=execute_cad_plan, preview_executor=preview_cad_plan):
+        self.preview_timeout_seconds = _preview_timeout_seconds()
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.database = self.root / "features.sqlite3"
@@ -219,7 +234,7 @@ class CadFeatureWorkspace:
         destination = self.root / "previews" / preview_id
         retained = False
         try:
-            result = self.preview_executor(active, destination, timeout_seconds=45, cancel_event=cancel_event,
+            result = self.preview_executor(active, destination, timeout_seconds=self.preview_timeout_seconds, cancel_event=cancel_event,
                                            persist_topology=True, binding_base_plan=current["plan"] if design_id else None, imported_assets=self._import_assets(owner, active, current["plan"] if design_id else None))
             self._check_result(result)
             if cancel_event is not None and cancel_event.is_set(): raise FeatureWorkspaceError("预览已取消。", code="user_cancelled")

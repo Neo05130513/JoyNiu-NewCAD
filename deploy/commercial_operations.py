@@ -214,8 +214,12 @@ class Host:
 
 def disk_report(path):
     value = shutil.disk_usage(path)
+    # Reserved blocks cannot be used by the API or its uploads.
+    capacity = value.used + value.free
+    if not capacity:
+        raise OSError("Filesystem has no measurable capacity")
     return {"totalBytes": value.total, "freeBytes": value.free,
-            "usedPercent": round(value.used * 100 / value.total, 2)}
+            "usedPercent": round(value.used * 100 / capacity, 2)}
 
 
 def managed_sets(config):

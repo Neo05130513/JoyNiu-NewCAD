@@ -339,6 +339,17 @@ def test_retention_validates_all_candidates_before_any_deletion(config, tmp_path
     assert all(path.exists() for path in sets)
 
 
+def test_monitor_warns_when_reserved_blocks_reduce_available_capacity(config, monkeypatch):
+    from types import SimpleNamespace
+
+    gib = 1024 ** 3
+    usage = SimpleNamespace(total=100 * gib, used=79 * gib, free=15 * gib)
+    monkeypatch.setattr(ops.shutil, "disk_usage", lambda path: usage)
+    report = ops.monitor(config, FakeHost(config))
+    assert report["checks"]["dataDisk"]["usedPercent"] == 84.04
+    assert {"code": "dataDisk_warning", "severity": "warning"} in report["alerts"]
+
+
 def test_monitor_reports_real_thresholds_and_safe_aggregate_contract(config, monkeypatch):
     now = ops.stamp()
     old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()

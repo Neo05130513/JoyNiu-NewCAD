@@ -7,7 +7,8 @@ import { createHash } from 'node:crypto'
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || '/Users/neo/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright')
 const base = process.env.CAD_COMMUNITY_E2E_URL || 'http://127.0.0.1:5186'
-assert.ok(['localhost', '127.0.0.1'].includes(new URL(base).hostname), 'Only local acceptance is allowed.')
+const isLocal = url => ['localhost', '127.0.0.1'].includes(new URL(url).hostname)
+assert.ok(isLocal(base), 'Only local acceptance is allowed.')
 const users = JSON.parse(await readFile(process.env.CAD_COMMUNITY_E2E_CREDENTIALS, 'utf8'))
 assert.equal(users.length, 2, 'Use two dedicated local QA accounts.')
 const source = resolve(process.env.CAD_COMMUNITY_E2E_STEP)
@@ -18,14 +19,23 @@ const contexts = [], pages = [], events = [], errors = []
 let resource, withdrawn = false
 const report = { browser: 'isolated headless Chromium', base, checks: {}, events, errors }
 const shot = (page, name) => page.screenshot({ path: resolve(output, name) })
-async function post(page, path, action, expected = 200) {
-  const waiting = page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'POST', { timeout: 180000 })
-  await action(); const response = await waiting, value = await response.json()
-  assert.equal(response.status(), expected, JSON.stringify(value.detail || { status: response.status() }))
-  return value
+async function postResponse(page, path, action, expected = 200) {
+  const [response] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === path && response.request().method() === 'POST', { timeout: 180000 }),
+    action(),
+  ])
+  if (response.status() !== expected) {
+    const value = await response.json()
+    assert.equal(response.status(), expected, JSON.stringify(value.detail || { status: response.status() }))
+  }
+  return response
+}
+async function post(...args) {
+  return (await postResponse(...args)).json()
 }
 async function login(user, label) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 980 }, acceptDownloads: true })
+  await context.route('**/api/**', route => isLocal(route.request().url()) ? route.continue() : route.abort('blockedbyclient'))
   contexts.push(context); const page = await context.newPage(); pages.push(page)
   page.on('response', response => { const url = new URL(response.url()); if (url.pathname.startsWith('/api/')) events.push({ actor: label, path: url.pathname, method: response.request().method(), status: response.status() }) })
   page.on('pageerror', error => errors.push(error.message))
@@ -40,7 +50,7 @@ async function login(user, label) {
   return page
 }
 async function finish(page) {
-  const result = await post(page, '/api/cad/features/commit', () => page.getByRole('button', { name: '完成', exact: true }).click())
+  const result = await post(page, '/api/cad/features/commit', () => page.getByRole('button', { name: /^完成(?:（等待预览）)?$/ }).click())
   await page.getByText(`已保存 r${result.revision}`, { exact: true }).waitFor({ timeout: 60000 })
   assert.equal(result.inspection.stepReadback.valid, true)
   return result
@@ -58,11 +68,15 @@ try {
   await author.getByLabel('社区资源名称').fill(name); await author.getByLabel('社区资源说明').fill('合成 20 × 16 × 10 mm 实体，用于社区发布、复制与撤下验收。')
   assert.equal(await author.getByRole('button', { name: '确认公开发布', exact: true }).isDisabled(), true)
   await author.getByLabel('确认公开共享模型').check(); await shot(author, '01-explicit-publication.png')
-  resource = await post(author, '/api/cad/community', () => author.getByRole('button', { name: '确认公开发布', exact: true }).click(), 201)
+  const publication = await postResponse(author, '/api/cad/community', () => author.getByRole('button', { name: '确认公开发布', exact: true }).click(), 201)
+  resource = await publication.json()
+  const resourceUrl = new URL(publication.url())
+  assert.ok(isLocal(resourceUrl), 'Only a local community API is allowed.')
+  resourceUrl.pathname += '/' + encodeURIComponent(resource.id)
   report.resource = resource; report.checks.explicitConsent = true
   await author.locator('.cad-community-preview canvas').first().waitFor({ timeout: 60000 })
   await shot(author, '02-published-preview.png')
-  const anonymous = await author.request.get(new URL('/api/cad/community/' + resource.id, 'http://127.0.0.1:8016').href)
+  const anonymous = await author.request.get(resourceUrl.href)
   assert.equal(anonymous.status(), 200); report.publicResponse = await anonymous.json()
   assert.equal(JSON.stringify(report.publicResponse).includes(original.id), false)
   const reader = await login(users[1], 'reader')
@@ -94,7 +108,7 @@ try {
   await author.getByRole('button', { name: '撤下此资源', exact: true }).click()
   await post(author, `/api/cad/community/${resource.id}/withdraw`, () => author.getByRole('button', { name: '确认撤下', exact: true }).click())
   withdrawn = true; await shot(author, '07-resource-withdrawn.png')
-  const unavailable = await reader.request.get('http://127.0.0.1:8016/api/cad/community/' + resource.id + '/artifacts/step')
+  const unavailable = await reader.request.get(resourceUrl.href + '/artifacts/step')
   assert.equal(unavailable.status(), 404); report.checks.withdrawRejectsNewDownload = true
   await reader.reload(); await reader.getByText('已保存 r2', { exact: true }).waitFor({ timeout: 60000 })
   await shot(reader, '08-independent-copy-survives-withdrawal-refresh.png')
