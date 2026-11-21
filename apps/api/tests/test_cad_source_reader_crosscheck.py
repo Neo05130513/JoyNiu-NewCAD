@@ -248,3 +248,19 @@ def test_a_window_too_short_for_two_reads_keeps_all_of_it_for_the_first(tmp_path
     # left — the reservation rule never costs a reading that could complete.
     assert result["crosscheck"]["status"] == "agreed"
     assert len(provider.requests) == 2
+
+
+def test_region_concurrency_is_configurable_but_bounded(monkeypatch):
+    """The worker count is a deployment setting, never an unbounded fan-out."""
+    from app import cad_source_reader
+
+    monkeypatch.delenv("JOYNIU_CAD_SOURCE_CONCURRENCY", raising=False)
+    assert cad_source_reader.reading_concurrency() == 4
+    monkeypatch.setenv("JOYNIU_CAD_SOURCE_CONCURRENCY", "1")
+    assert cad_source_reader.reading_concurrency() == 1
+    monkeypatch.setenv("JOYNIU_CAD_SOURCE_CONCURRENCY", "0")
+    assert cad_source_reader.reading_concurrency() == 1
+    monkeypatch.setenv("JOYNIU_CAD_SOURCE_CONCURRENCY", "99")
+    assert cad_source_reader.reading_concurrency() == 4
+    monkeypatch.setenv("JOYNIU_CAD_SOURCE_CONCURRENCY", "many")
+    assert cad_source_reader.reading_concurrency() == 4

@@ -98,6 +98,23 @@ def _crosscheck_enabled() -> bool:
     return value not in {"0", "false", "no", "off"}
 
 
+def reading_concurrency() -> int:
+    """How many content regions are read at once.
+
+    Four stays the default: measured against a relay that drops any call still
+    running after about a minute, four parallel regions finished one drawing in
+    16.8 s while two finished the same drawing in 73.9 s. Both completed, and
+    the slower setting only exposes each call to the cut-off for longer, so
+    lowering it is not a safety measure. The switch exists for a provider
+    measured to reject or throttle parallel vision requests.
+    """
+    try:
+        value = int(os.environ.get("JOYNIU_CAD_SOURCE_CONCURRENCY", "4"))
+    except (TypeError, ValueError):
+        return 4
+    return max(1, min(4, value))
+
+
 def _reading_effort() -> str:
     """Keep transcription separate from the longer construction reasoning.
 
@@ -676,7 +693,7 @@ class CadSourceReader:
                                     responses.put((index, False, exc))
                                     break
 
-                for index in range(min(4, len(jobs))):
+                for index in range(min(reading_concurrency(), len(jobs))):
                     threading.Thread(target=worker, daemon=True, name=f"cad-source-reader-{index}").start()
                 readings = {}
                 failures = {}
