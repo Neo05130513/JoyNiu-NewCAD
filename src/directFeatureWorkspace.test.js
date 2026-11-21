@@ -184,11 +184,16 @@ test('undo and redo change only the local draft and preserve the current server 
   try {
     await ui.flush(); await ui.call('onComplete', namedDraft(ui.surface().draft, '已完成的修改'))
     assert.equal(ui.surface().record.revision, 3); assert.equal(ui.surface().canUndo, true)
+    await ui.call('onSave', true)
+    assert.equal(commits.length, 1, 'saving an unchanged model should not create another revision')
     await ui.call('onUndo'); assert.equal(ui.surface().draft.name, head.name); assert.equal(ui.surface().dirty, true); assert.equal(ui.surface().record.revision, 3)
     await ui.call('onRedo'); assert.equal(ui.surface().draft.name, '已完成的修改'); assert.equal(ui.surface().record.revision, 3)
     await ui.call('onUndo'); await ui.call('onSave', true)
     assert.equal(commits.length, 2); assert.equal(commits[1].expectedRevision, 3)
     assert.equal(ui.surface().record.revision, 4); assert.equal(ui.surface().draft.name, head.name)
+    assert.equal(ui.surface().canUndo, false, 'saving should not insert a duplicate undo step')
+    assert.equal(ui.surface().canRedo, true, 'saving the undone version must preserve redo')
+    await ui.call('onRedo'); assert.equal(ui.surface().draft.name, '已完成的修改')
   } finally { ui.unmount() }
 })
 

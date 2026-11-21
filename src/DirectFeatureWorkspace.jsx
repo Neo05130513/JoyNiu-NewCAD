@@ -67,7 +67,12 @@ export default function DirectFeatureWorkspace({ token, accountKey, model, gener
     return () => window.removeEventListener('beforeunload', warn)
   }, [])
   const replaceDraft = next => { setDraft(next); setSelected(current => next.plan.features.some(item => item.id === current) ? current : next.plan.features[0]?.id) }
-  const edit = next => { setHistory(items => [...items, cloneFeatureValue(draft)].slice(-50)); setFuture([]); replaceDraft(next); setDirty(true); setError('') }
+  const rememberEdit = next => {
+    if (next === draft) return
+    setHistory(items => [...items, cloneFeatureValue(draft)].slice(-50))
+    setFuture([])
+  }
+  const edit = next => { rememberEdit(next); replaceDraft(next); setDirty(true); setError('') }
   const safely = action => { try { action() } catch (reason) { setError(reason.message) } }
   const undo = () => { if (!history.length) return; setFuture(items => [cloneFeatureValue(draft), ...items]); replaceDraft(history.at(-1)); setHistory(items => items.slice(0, -1)); setDirty(true) }
   const redo = () => { if (!future.length) return; setHistory(items => [...items, cloneFeatureValue(draft)]); replaceDraft(future[0]); setFuture(items => items.slice(1)); setDirty(true) }
@@ -87,7 +92,7 @@ export default function DirectFeatureWorkspace({ token, accountKey, model, gener
     if (pendingCommit.current?.key !== key) pendingCommit.current = { key, requestId: createClientId() }
     const value = await directFeatureClient.commit(currentToken, record, {...payload, requestId:pendingCommit.current.requestId}, signal)
     if (!current()) return false
-    setHistory(items => [...items, cloneFeatureValue(draft)].slice(-50)); setFuture([])
+    rememberEdit(next)
     apply(value); onSaved?.(value); onCreate?.({...value,designId:value.id}); pendingCommit.current = null
     showToast?.('模型已保存')
     return value
@@ -96,9 +101,12 @@ export default function DirectFeatureWorkspace({ token, accountKey, model, gener
     if(initialReference?.featureId&&!record)throw new Error('请先成功打开已保存的模型特征。')
     const value = await directFeatureClient.save(currentToken, record, workspacePayload(next, record, sourceFileId || initialPlanKey || 'manual-design'), signal)
     if (!current()) return false
-    setHistory(items=>[...items,cloneFeatureValue(draft)].slice(-50));setFuture([]);apply(value); onSaved?.(value); return value
+    rememberEdit(next); apply(value); onSaved?.(value); return value
   })
-  const saveOrBuild = build => build && draft.plan.features.length ? commit(draft) : saveDraft(draft)
+  const saveOrBuild = build => {
+    if (!dirty && record) return record
+    return build && draft.plan.features.length ? commit(draft) : saveDraft(draft)
+  }
   const requestSwitch = (label, action) => {
     if (typeof action !== 'function') return false
     if (controller.current) { setError('当前操作仍在处理，请完成后再切换图档。'); return false }

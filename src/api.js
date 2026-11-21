@@ -38,9 +38,10 @@ function responseMessage(payload) {
   return responseMessage(payload.detail ?? payload.message ?? payload.msg ?? payload.error ?? '')
 }
 
-function responseError(payload, status) {
+function responseError(payload, status, contentType = '') {
   const fallback = { 400: '请求参数不正确，请检查后重试。', 404: '请求的文件或记录不存在，请刷新后重试。', 409: '记录已发生变更或已存在，请刷新后重试。', 413: '文件超过服务允许的大小，请选择较小的文件。', 422: '输入内容未通过校验，请检查后重试。', 429: '请求过于频繁，请稍后重试。', 500: '服务处理失败，请稍后重试。', 502: '上游服务暂时不可用，请稍后重试。', 503: '服务暂时不可用，请稍后重试。', 504: '服务响应超时，请重试。' }
-  const error = new Error(responseMessage(payload) || fallback[status] || '请求未完成，请重试。')
+  const detail = /^(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType) ? '' : responseMessage(payload)
+  const error = new Error(detail || fallback[status] || '请求未完成，请重试。')
   error.status = status
   error.payload = payload
   error.message = readableError(error)
@@ -79,7 +80,7 @@ async function request(path, options = {}) {
     // cancellation active if response headers arrive before a stalled body.
     const contentType = response.headers.get('content-type') || ''
     const payload = contentType.includes('application/json') ? await response.json() : await response.text()
-    if (!response.ok) throw responseError(payload, response.status)
+    if (!response.ok) throw responseError(payload, response.status, contentType)
     return payload
   } catch (error) {
     if (timedOut && !externalSignal?.aborted) throw Object.assign(new Error('服务响应超时，请稍后重试。'), { name: 'TimeoutError' })
@@ -103,7 +104,7 @@ async function streamRequest(path, options = {}, onEvent = () => {}) {
   if (!response.ok) {
     const contentType = response.headers.get('content-type') || ''
     const payload = contentType.includes('application/json') ? await response.json() : await response.text()
-    throw responseError(payload, response.status)
+    throw responseError(payload, response.status, contentType)
   }
   if (!response.body) throw new Error('浏览器未提供流式响应体')
 

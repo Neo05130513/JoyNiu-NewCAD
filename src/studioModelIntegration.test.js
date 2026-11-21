@@ -176,6 +176,21 @@ test('home upload carries the typed description and original file, while cancell
   assert.equal(target.value, '', 'Reset the input so the same source can be selected again')
 })
 
+test('home opens the 2D drawing workspace without uploading to AI or changing the design draft', () => {
+  const navigation = []
+  const tree = renderHome({ projects: [], description: '保留我的设计草稿',
+    setDescription: () => assert.fail('Opening a drawing must preserve the draft'),
+    setActiveMode: value => navigation.push(value),
+    onStartText: () => assert.fail('Viewing a drawing must not start AI modeling'),
+    attachDrawingToConversation: () => assert.fail('Viewing a drawing must not attach it to an AI conversation'),
+  })
+  const openDrawing = nodes(tree).find(node => node.type === 'button' && node.props['aria-label'] === '打开二维图')
+  assert.ok(openDrawing)
+  openDrawing.props.onClick()
+  assert.deepEqual(navigation, ['原生二维'])
+  assert.match(renderToStaticMarkup(tree), /DWG \/ DXF 看图、缩放、测量/)
+})
+
 test('home attachment creates one usable file before setting its prompt and blocks invalid or busy submissions', () => {
   const code = between('  const attachDrawingToConversation = ', '  const remodelLegacyDrawing = ')
   const normalizer = between('function normalizeFilesInput(input) {', '\nfunction ')

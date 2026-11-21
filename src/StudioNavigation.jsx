@@ -3,6 +3,7 @@ import JoyNiuBrand from './JoyNiuBrand.jsx'
 
 const primaryItems = [
   { mode: '首页', title: '创模 AI', icon: 'spark', aliases: ['3D 建模', '图纸核对'] },
+  { mode: '原生二维', title: '二维绘图', icon: 'drawing' },
   { mode: '项目管理', title: '我的项目', icon: 'folder' },
   { mode: '我的任务', title: '我的任务', icon: 'clock' },
   { mode: '交付中心', title: '交付中心', icon: 'package' },
@@ -10,7 +11,6 @@ const primaryItems = [
 ]
 const toolItems = [
   { mode: '特征编辑', title: '特征编辑', icon: 'cube' },
-  { mode: '原生二维', title: '二维绘图', icon: 'drawing' },
   { mode: '工程设计', title: '工程设计', icon: 'layers', aliases: ['2D 工程图', '装配', '基础工程图', '装配草稿'] },
   { mode: '照片建模', title: '照片建模', icon: 'image' },
   { mode: '标准件库', title: '标准件库', icon: 'parts' },

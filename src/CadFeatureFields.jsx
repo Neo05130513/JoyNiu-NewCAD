@@ -82,6 +82,7 @@ export function FeatureEditor({ feature, preceding = [], onChange, parameters = 
     {feature.op==='standard_part'&&Object.entries(feature.dimensions||{}).map(([key,value])=><ScalarField key={key} label={parameters[value]?.label?.split(' · ').at(-1)||fieldNames[key]||key} value={value} onChange={v=>patch('dimensions',{...feature.dimensions,[key]:v})}/>)}
 
     {supportsSketch&&onSketch&&<button type="button" className="ce-sketch-reference" onClick={startSketch}>▱ {feature.label||feature.id} · 草图 <span>编辑</span></button>}
+    {feature.op==='shell'&&<p className="df-note">负值向内抽壳，正值向外抽壳。请选择要移除的开口面。</p>}
     {feature.op==='chamfer'&&<button type="button" onClick={()=>{if(own(feature,'length2')){const next={...feature};delete next.length2;change(next)}else patch('length2',value('length'))}}>{own(feature,'length2')?'恢复等距倒角':'设置第二侧倒角距离'}</button>}
     {feature.op==='sweep'&&<PathEditor feature={feature} onChange={change}/>}{feature.op==='loft'&&<LoftEditor feature={feature} onChange={change}/>}
     <details className="df-feature-details"><summary>更多设置</summary>

@@ -61,7 +61,7 @@ async function withHttpCrypto(run){
 
 test('both empty-drawing create buttons work on HTTP and lost-response retries keep one request identity',async()=>withHttpCrypto(async()=>{
   const identities=[]
-  for(const name of ['新建','创建第一张图纸']){
+  for(const name of ['新建','新建空白图纸']){
     const calls=[],created=new Map();let lost=true
     const ui=harness(await loadComponent(),async(path,options={})=>{
       if(path==='/capabilities')return {canWrite:true}
@@ -77,7 +77,7 @@ test('both empty-drawing create buttons work on HTTP and lost-response retries k
       assert.equal(ui.button(name).props.disabled,false)
       await ui.event(ui.button(name),'onClick')
       assert.match(ui.text(),/草稿已保留/)
-      assert.equal(ui.button('新建').props.disabled,true);assert.equal(ui.button('创建第一张图纸').props.disabled,true)
+      assert.equal(ui.button('新建').props.disabled,true);assert.equal(ui.button('新建空白图纸').props.disabled,true)
       await ui.event(ui.button('重试未确认请求'),'onClick')
       assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);assert.equal(created.size,1)
       assert.equal(calls[0].name,`HTTP ${name}`);assert.match(ui.text(),/当前修订已保存/)

@@ -98,3 +98,5 @@
 @media(max-width:600px){.n2-topbar{gap:3px}.n2-topbar .joyniu-brand__copy{display:none}.n2-workspace .n2-home{padding:4px 6px;font-size:12px}.n2-quick-tools button{padding:3px 4px}.n2-file-label{display:none}.n2-mobile-document{display:flex;align-items:center;gap:8px;background:#f5f6fa;border-bottom:1px solid #dce1e9;padding:2px 8px;min-height:25px}.n2-mobile-document button{max-width:70%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.n2-mobile-document span{margin-left:auto;color:#61708a;font-size:11px}}
 
 .n2-workspace .n2-menu-backdrop{position:absolute;inset:35px 0 0;z-index:55;background:transparent;border:0;cursor:default}.n2-workspace .n2-menu-backdrop:hover{background:transparent;border:0}
+
+.n2-workspace .n2-open-drawing{white-space:nowrap;flex-shrink:0;color:#245cde;border-color:#bac9ef;background:#edf1ff}@media(max-width:600px){.n2-workspace .n2-open-drawing{display:none}}

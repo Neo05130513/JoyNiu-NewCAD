@@ -23,6 +23,7 @@ export default function StudioHome({ projects, onSelectProject, onStartText, set
         <input ref={inputRef} hidden type="file" accept="image/*,.pdf,.dxf,.dwg" aria-label="上传图纸开始 AI 分析" onChange={event => { const files = Array.from(event.currentTarget.files || []); event.currentTarget.value = ''; if (files.length) attachDrawingToConversation?.(files, description) }} />
       </div>
       <div className="studio-prompt-examples"><span>试着描述</span>{examples.map(([label, prompt]) => <button type="button" key={label} onClick={() => { setDescription(prompt); promptRef.current?.focus() }}>{label}</button>)}</div>
+      <div className="studio-home-drawing"><button type="button" aria-label="打开二维图" onClick={() => setActiveMode('原生二维')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4V4Z M8 16l8-8 M8 8h3 M16 13v3" /></svg>打开二维图</button><span>DWG / DXF 看图、缩放、测量</span></div>
     </section>
     <section className="studio-home-recent" aria-label="最近项目">
       <div className="studio-section-heading"><h2>最近项目</h2><button type="button" onClick={() => setActiveMode('项目管理')}>查看全部 <span aria-hidden="true">→</span></button></div>

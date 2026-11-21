@@ -67,6 +67,19 @@ test('FastAPI detail arrays expose field messages rather than [object Object]', 
   })
 })
 
+test('proxy HTML failures display a localized status for login and streaming requests', async (context) => {
+  const html = '<html><body><h1>502 Bad Gateway</h1></body></html>'
+  context.mock.method(globalThis, 'fetch', async () => new Response(html, { status: 502, headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
+  for (const request of [() => api.login('guest', 'password'), () => api.aiConversationStream('token', [])]) {
+    await assert.rejects(request, (error) => {
+      assert.equal(error.message, '上游服务暂时不可用，请稍后重试。')
+      assert.equal(error.status, 502)
+      assert.equal(error.payload, html)
+      return true
+    })
+  }
+})
+
 test('SSE turn.error localizes both emitted event and thrown error, retaining original payload', async (context) => {
   const payload = { message: 'permission denied', status: 403, code: 'permission_denied' }
   context.mock.method(globalThis, 'fetch', async () => new Response(`event: turn.error\ndata: ${JSON.stringify(payload)}\n\n`, { headers: { 'content-type': 'text/event-stream' } }))
