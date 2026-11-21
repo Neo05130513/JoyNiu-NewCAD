@@ -250,7 +250,8 @@ def _select(shape, selector):
 def _axis(entity):
     cq = _cq()
     if isinstance(entity, cq.Face) and entity.geomType() == "CYLINDER":
-        cylinder = entity._geomAdaptor().Cylinder()
+        from .cad_topology import cylindrical_surface
+        cylinder = cylindrical_surface(entity)
         return cq.Vector(cylinder.Location()), cq.Vector(cylinder.Axis().Direction()), float(cylinder.Radius())
     if isinstance(entity, cq.Edge) and entity.geomType() == "CIRCLE":
         circle = entity._geomAdaptor().Circle()
@@ -273,11 +274,16 @@ def _entity_info(entity, kind, index):
     return result
 
 
-def _inspect(shape):
+def _exact_bounds(shape):
     from OCP.Bnd import Bnd_Box
     from OCP.BRepBndLib import BRepBndLib
-    box = Bnd_Box(); BRepBndLib.AddOptimal_s(shape.wrapped, box, False, False)
-    xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape.wrapped, box, False, False)
+    return box.Get()
+
+
+def _inspect(shape):
+    xmin, ymin, zmin, xmax, ymax, zmax = _exact_bounds(shape)
     topology = []
     counts = {}
     for kind, values in (("vertex", shape.Vertices()), ("edge", shape.Edges()), ("face", shape.Faces())):
@@ -461,6 +467,14 @@ def _plane_point(point, frame):
     return [sum(a*b for a,b in zip(delta,frame[key])) for key in ("horizontal","vertical")]
 
 
+def _drawing_edge_points(edge):
+    points = edge.sample(0.05)[0]
+    # OCCT samples a periodic curve without repeating its endpoint.
+    if edge.IsClosed() and points:
+        points.append(points[0])
+    return points
+
+
 def _projection(shape, frame):
     from OCP.BRepLib import BRepLib
     from OCP.HLRAlgo import HLRAlgo_Projector
@@ -481,7 +495,7 @@ def _projection(shape, frame):
                 continue
             BRepLib.BuildCurves3d_s(compound, 1e-7)
             for edge in cq.Shape(compound).Edges():
-                points = edge.sample(0.05)[0]
+                points = _drawing_edge_points(edge)
                 result.append({"points": [[p.x, p.y] for p in points], "hidden": hidden})
     return result
 
@@ -499,7 +513,7 @@ def _section(shape, spec):
     faces=section.Faces()
     if not faces or sum(face.Area() for face in faces)<1e-9:
         raise DesignError("剖切平面未穿过实体的有效截面。")
-    result = [{"points": [_plane_point(p,frame) for p in edge.sample(0.05)[0]], "hidden": False} for edge in edges]
+    result = [{"points": [_plane_point(p,frame) for p in _drawing_edge_points(edge)], "hidden": False} for edge in edges]
     if not result:
         raise DesignError("剖切平面未穿过实体。")
     # Even/odd clipping across all real section loops preserves holes.
@@ -514,9 +528,9 @@ def _section(shape, spec):
                 t = da / (da - db); hits.append([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])])
         hits.sort()
         result.extend({"points": hits[j:j + 2], "hidden": False, "hatch": True} for j in range(0, len(hits) - 1, 2))
-    points=[p for path in result if not path.get("hatch") for p in path["points"]]
+    xmin, ymin, _, xmax, ymax, _ = _exact_bounds(plane.toLocalCoords(section))
     metrics={"areaMm2":sum(face.Area() for face in faces),"faceCount":len(faces),"edgeCount":len(edges),
-        "sizeMm":[max(p[i] for p in points)-min(p[i] for p in points) for i in (0,1)]}
+        "sizeMm":[xmax-xmin, ymax-ymin]}
     mode=spec.get("sectionMode","cutaway")
     if mode not in {"cutaway","cross_section"}:raise DesignError("剖视模式须为完整剖视或仅断面。")
     metrics["mode"]=mode
@@ -569,12 +583,16 @@ def _drawing(folder, shape, data):
     def line(points, layer="VISIBLE"):
         if len(points) < 2:
             return
-        msp.add_lwpolyline(points, dxfattribs={"layer": layer})
+        closed = len(points) > 2 and points[0] == points[-1]
+        if closed:
+            points = points[:-1]
+        msp.add_lwpolyline(points, close=closed, dxfattribs={"layer": layer})
         color = (0.50, 0.50, 0.50) if layer in {"HIDDEN", "SECTION"} else (0.12, 0.17, 0.23)
         pdfpage.draw_polyline([fitz.Point(x * factor, (height - y) * factor) for x, y in points], color=color, width=.45 if layer == "SECTION" else .7,
-                              dashes="[3 2] 0" if layer == "HIDDEN" else None)
+                              dashes="[3 2] 0" if layer == "HIDDEN" else None, closePath=closed)
         coords = " ".join(f"{x:.5f},{height-y:.5f}" for x, y in points)
-        svg.append(f'<polyline points="{coords}" fill="none" stroke="{"#888" if layer in {"HIDDEN", "SECTION"} else "#263747"}" stroke-width="0.2"'+(' stroke-dasharray="2,1"' if layer == "HIDDEN" else '')+'/>')
+        tag = "polygon" if closed else "polyline"
+        svg.append(f'<{tag} points="{coords}" fill="none" stroke="{"#888" if layer in {"HIDDEN", "SECTION"} else "#263747"}" stroke-width="0.2"'+(' stroke-dasharray="2,1"' if layer == "HIDDEN" else '')+'/>')
     def text(x, y, content, size=3):
         msp.add_text(content, dxfattribs={"insert": (x, y), "height": size, "layer": "TEXT"})
         pdfpage.insert_text((x * factor, (height - y) * factor), content, fontname="JoyNiuCJK", fontsize=size * factor)

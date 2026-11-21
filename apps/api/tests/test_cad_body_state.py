@@ -95,3 +95,31 @@ def test_ambiguous_or_disappeared_body_identity_is_rejected_and_head_unchanged(t
         store.commit('alice',{'designId':initial['id'],'expectedRevision':1,'name':'两实体显示','plan':bad,'suppressed':[],'changeNote':'有歧义'})
     assert error.value.code=='unresolved_body_binding'
     assert store.get('alice',initial['id'])==initial and len(store.versions('alice',initial['id']))==1
+
+
+def test_named_body_survives_copy_then_rotation_without_styling_the_copy():
+    plan = {'version': 'cad-plan-v1', 'parameters': {}, 'features': [
+        {'id': 'box', 'op': 'box', 'size': [20, 16, 18]}], 'result': 'box'}
+    initial = build_plan_shape(plan)[0].val().Solids()[0]
+    def append_edit(plan, feature_id, selector, action, **values):
+        plan['features'].append({'id': feature_id, 'op': 'body_edit', 'input': plan['result'],
+                                 'action': action, 'bodies': [selector], **values})
+        plan['result'] = feature_id
+
+    append_edit(plan, 'move', {'index': 0, 'signature': body_signature(initial)}, 'translate', vector=[12, 0, 0])
+    moved = build_plan_shape(plan)[0].val().Solids()[0]
+    plan['bodyStates'] = [{'id': 'shell', 'label': '外壳', 'hidden': False, 'color': '#55ab78', 'signature': body_signature(moved)}]
+    named, _ = rebuild(plan)
+    copy = deepcopy(named)
+    append_edit(copy, 'copy', {'index': 0, 'signature': body_signature(moved)}, 'copy', vector=[40, 0, 0])
+    copied, shape = rebuild(copy, named)
+    source_bodies = shape.val().Solids()
+    original_index = next(i for i, body in enumerate(source_bodies) if body.Center().x < 40)
+    turn = deepcopy(copied)
+    append_edit(turn, 'turn', {'index': original_index, 'signature': body_signature(source_bodies[original_index])},
+                'rotate', axisStart=[0, 0, 0], axisEnd=[0, 0, 1], angle=90)
+    rotated, shape = rebuild(turn, copied)
+    kept_original = next(body for body in shape.val().Solids() if body.Center().x < 0)
+    assert rotated['bodyStates'][0]['signature'] == body_signature(kept_original)
+    assert rotated['bodyStates'][0]['label'] == '外壳'
+    assert len(rotated['bodyStates']) == 1

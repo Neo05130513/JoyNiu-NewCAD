@@ -165,6 +165,11 @@ def resolve_topology_selection(plan, feature_id, shape, selectors, kind, *, max_
     return picked
 
 
+def cylindrical_surface(face):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    return BRepAdaptor_Surface(face.wrapped).Cylinder()
+
+
 def planar_face_frame(face):
     if face.geomType() != "PLANE":
         return None
@@ -230,17 +235,29 @@ def export_topology_preview(plan, shape, output_dir):
         if len(face_ids) == face_triangle_start and face.Area() > 1e-9:
             raise PlanValidationError("内核未能为某个实体面生成有效网格，请保留原模型并检查该特征。", code="invalid_geometry")
         frame = planar_face_frame(face)
-        faces.append({"id": face_id, "surfaceType": face.geomType(), "planar": bool(frame), "selector": selector("face", index),
-                      **({"origin": frame["origin"], "normal": frame["normal"], "xAxis": frame["xDir"]} if frame else {})})
+        face_data = {"id": face_id, "surfaceType": face.geomType(), "planar": bool(frame), "selector": selector("face", index)}
+        if frame:
+            face_data.update(origin=frame["origin"], normal=frame["normal"], xAxis=frame["xDir"])
+        if face_data["surfaceType"] == "CYLINDER":
+            face_data["radiusMm"] = cylindrical_surface(face).Radius()
+        faces.append(face_data)
     total_points = 0
     for index, edge in enumerate(identity["edges"]):
-        if edge.Length() <= 1e-9: continue
-        points = edge.sample(2 if edge.geomType() == "LINE" else 0.05)[0]
+        length = edge.Length()
+        if length <= 1e-9: continue
+        curve_type = edge.geomType()
+        points = edge.sample(2 if curve_type == "LINE" else 0.05)[0]
         if edge.IsClosed() and points: points.append(points[0])
         total_points += len(points)
         if len(points) > 4096 or total_points > 300000:
             raise PlanValidationError("边曲线超过预览采样上限。", code="resource_limit")
-        edges.append({"id": f"edge:{index}", "points": [float(value) for point in points for value in point.toTuple()], "selector": selector("edge", index)})
+        edge_data = {"id": f"edge:{index}", "points": [float(value) for point in points for value in point.toTuple()],
+                     "selector": selector("edge", index), "lengthMm": length, "curveType": curve_type}
+        if curve_type == "CIRCLE":
+            circle = edge._geomAdaptor().Circle()
+            edge_data.update(radiusMm=circle.Radius(), center=list(circle.Location().Coord()),
+                             normal=list(circle.Axis().Direction().Coord()))
+        edges.append(edge_data)
     if not mesh.indices:
         raise PlanValidationError("内核无法生成非空的面网格。", code="invalid_geometry")
     from .cad_surface_features import topology_bodies, topology_surface_bodies

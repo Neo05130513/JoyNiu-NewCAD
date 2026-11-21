@@ -36,8 +36,10 @@ def test_profile_schema_and_validation_allow_an_optional_radius_expression_only_
             assert "radius" not in line["properties"]
     assert original == unchanged
     original["features"][0]["segments"][0]["radius"] = 6.25
-    with pytest.raises(PlanValidationError, match="segment fields"):
+    with pytest.raises(PlanValidationError, match="未知字段") as raised:
         validate_plan(original)
+    assert raised.value.code == "invalid_profile"
+    assert raised.value.feature_id == "curved_body"
 
 
 @pytest.mark.parametrize("radius", [None, True, {}, "missing_radius", "diameter.__class__"])

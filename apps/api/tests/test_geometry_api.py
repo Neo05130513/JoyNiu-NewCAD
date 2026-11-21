@@ -235,6 +235,25 @@ def test_direct_export_endpoint_returns_attachment() -> None:
     assert "attachment" in response.headers["content-disposition"]
 
 
+@pytest.mark.parametrize("text", [
+    "Upper Length: 64 mm\nUpper Width: 44 mm\nBase Length: 118 mm\nBase Width: 52 mm",
+    "上部 长 度 64 mm\n上部 宽 度 44 mm\n底座 长 度 118 mm\n底座 宽 度 52 mm",
+])
+def test_uploaded_dimension_labels_preserve_distinct_reviewable_measurements(monkeypatch, text):
+    from .test_labelled_drawing_ocr import stub_page_readings
+
+    stub_page_readings(monkeypatch, text, text, [(64, 0.95), (44, 0.95), (118, 0.95), (52, 0.95)])
+    response = CLIENT.post("/api/drawings/recognize", files={"file": ("bracket.png", PNG, "image/png")})
+    assert response.status_code == 200
+    drawing = response.json()
+    assert drawing["ocrText"] == text and drawing["status"] == "needs_review"
+    measurements = {
+        item["field"]: item["value"] for item in drawing["evidence"] if item["source"] == "ocr-labelled"
+    }
+    assert measurements == {"base_length": 118, "base_width": 52, "upper_length": 64, "upper_width": 44}
+    assert drawing["parameters"]["baseLength"] == 118
+
+
 def test_drawing_upload_and_result_submission() -> None:
     response = CLIENT.post(
         "/api/drawings/recognize",
@@ -562,3 +581,38 @@ def test_cadquery_notch_keeps_the_40mm_top_opening() -> None:
     # At least one circular edge belongs to each boss, and the notch's arc
     # reaches the documented Z=25 bottom plane.
     assert any(lo == pytest.approx(25, abs=0.05) for lo, _ in arc_bottoms)
+
+
+def test_slow_upload_leaves_health_endpoint_responsive(monkeypatch):
+    import asyncio
+    import threading
+
+    import httpx
+
+    from app import main as main_module
+
+    started = threading.Event()
+    release = threading.Event()
+    original = main_module.recognize_drawing_bytes
+
+    def slow_recognition(*args, **kwargs):
+        started.set()
+        assert release.wait(5), "OCR blocked other HTTP requests"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(main_module, "recognize_drawing_bytes", slow_recognition)
+    monkeypatch.setenv("JOYNIU_ENABLE_TESSERACT", "0")
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            upload = asyncio.create_task(client.post("/api/drawings/recognize", files={"file": ("test.png", PNG, "image/png")}))
+            try:
+                assert await asyncio.to_thread(started.wait, 3)
+                health = await asyncio.wait_for(client.get("/api/v1/health"), 2)
+                assert health.status_code == 200
+            finally:
+                release.set()
+                response = await upload
+            assert response.status_code == 200
+
+    asyncio.run(check())

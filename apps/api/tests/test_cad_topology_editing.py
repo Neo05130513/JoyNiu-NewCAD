@@ -38,6 +38,36 @@ def box_geometry(tmp_path):
     return plan, shape, payload
 
 
+def test_outward_shell_can_preview_and_inspect_its_trimmed_cylindrical_walls(box_geometry, tmp_path):
+    from app.cad_design_workspace import _axis
+    plan, _, base = box_geometry
+    top = next(face for face in base["faces"] if face.get("normal", [0, 0, 0])[2] > 0.99)
+    shelled = with_feature(plan, {"id": "hollow", "op": "shell", "input": "block", "faces": [top["selector"]], "thickness": 2})
+    shape, _, _ = build_plan_shape(shelled)
+    preview, _ = export_topology_preview(shelled, shape, tmp_path)
+    round_walls = [face for face in preview["faces"] if face["surfaceType"] == "CYLINDER"]
+    assert round_walls and all(face["radiusMm"] == pytest.approx(2) for face in round_walls)
+    for face in shape.val().Faces():
+        if face.geomType() == "CYLINDER":
+            _, direction, radius = _axis(face)
+            assert direction.Length == pytest.approx(1) and radius == pytest.approx(2)
+
+
+def test_measurement_preview_uses_exact_circle_and_cylinder_geometry(tmp_path):
+    plan = with_feature(box_plan(), {"id": "round", "op": "cylinder", "radius": 3, "height": 10})
+    shape, _, _ = build_plan_shape(plan)
+    payload, _ = export_topology_preview(plan, shape, tmp_path)
+    rims = [edge for edge in payload["edges"] if edge["curveType"] == "CIRCLE"]
+    assert len(rims) == 2
+    for rim in rims:
+        assert rim["lengthMm"] == pytest.approx(6 * math.pi)
+        assert rim["radiusMm"] == pytest.approx(3)
+        assert rim["center"][:2] == pytest.approx([0, 0])
+        assert abs(rim["normal"][2]) == pytest.approx(1)
+    wall = next(face for face in payload["faces"] if face["surfaceType"] == "CYLINDER")
+    assert wall["radiusMm"] == pytest.approx(3)
+
+
 def test_preview_mesh_triangles_map_to_real_faces_and_edges_follow_actual_curves(box_geometry):
     plan, shape, payload = box_geometry
     mesh = payload["mesh"]
@@ -56,6 +86,7 @@ def test_preview_mesh_triangles_map_to_real_faces_and_edges_follow_actual_curves
             assert face.distance(get_cadquery().Vertex.makeVertex(*point)) < 1e-6
     for edge in payload["edges"]:
         actual = shape.val().Edges()[edge["selector"]["index"]]
+        assert edge["lengthMm"] == pytest.approx(actual.Length())
         for point in zip(*[iter(edge["points"])]*3):
             assert actual.distance(get_cadquery().Vertex.makeVertex(*point)) < 1e-6
     assert payload["bounds"] == {"min": [0, 0, 0], "max": [20, 16, 10]}

@@ -112,3 +112,31 @@ def test_invalid_normal_and_empty_section_preserve_previous_sheet(asymmetric):
                  {'view':'custom','normal':[1,0,0],'horizontal':[2,0,0]}):
         with pytest.raises(DesignError):store.drawing('owner',record['id'],{'views':[view]})
     assert store.get('owner',record['id'])==before
+
+
+def test_circular_drawing_closes_contours_and_uses_exact_section_extents(tmp_path):
+    import xml.etree.ElementTree as ET
+
+    import ezdxf
+    import pymupdf
+    from app.cad_design_workspace import _drawing
+
+    cylinder = cq.Workplane().cylinder(25, 10).val()
+    # This in-plane rotation keeps the analytic diameter unchanged, but none of
+    # the sampled vertices lies at an extremum of the section coordinate axes.
+    section = {"view": "section", "sectionMode": "cross_section", "axis": "Z",
+               "position": 0, "horizontal": [1, .08, 0], "scale": 1}
+    sheet = _drawing(tmp_path, cylinder, {"prefix": "round", "hidden": False,
+                                            "views": [{"view": "top", "scale": 1}, section]})
+    assert sheet["layouts"][1]["section"]["sizeMm"] == pytest.approx([20, 20], abs=1e-7)
+
+    document = ezdxf.readfile(tmp_path / "round.dxf")
+    curves = [line for line in document.modelspace().query('LWPOLYLINE[layer=="VISIBLE"]') if len(line) > 10]
+    assert len(curves) == 2 and all(line.closed for line in curves)
+    svg = ET.parse(tmp_path / "round.svg")
+    assert sum(len(p.attrib["points"].split()) > 10 for p in svg.findall("{*}polygon")) == 2
+    with pymupdf.open(tmp_path / "round.pdf") as document:
+        contours = [path for path in document[0].get_drawings() if len(path["items"]) > 10]
+        assert len(contours) == 2
+        assert all(path["closePath"] or math.dist(path["items"][0][1], path["items"][-1][2]) < .001
+                   for path in contours)

@@ -436,9 +436,12 @@ class TopologyHistory:
                             entries.setdefault(member_key, []).append((copied, frame))
         self.register(feature_id, shape, entries, independent_members=True)
 
-    def transform(self, feature, shape, vector, number):
+    def transform(self, feature, shape, vector, number, *, selected_faces=None):
         import cadquery as cq
         op, source_id = feature["op"], feature["input"]
+        body_copy = op == "body_edit" and feature["action"] == "copy"
+        if op == "body_edit":
+            op = "translate" if body_copy else feature["action"]
         entries = {}
         count = int(number(feature["count"])) if op.endswith("pattern") else 1
         for instance in range(count):
@@ -454,6 +457,11 @@ class TopologyHistory:
                 return value.mirror(normal, origin)
             for key, items in self.maps.get(source_id, {}).get("face", {}).items():
                 for face, frame in items:
+                    is_selected = selected_faces is None or face in selected_faces
+                    if not is_selected or body_copy:
+                        entries.setdefault(key, []).append((face, frame))
+                    if not is_selected:
+                        continue
                     new_frame = None
                     if frame:
                         point = cq.Vector(*frame["origin"])
@@ -463,7 +471,12 @@ class TopologyHistory:
                             return list((endpoint-translated).toTuple())
                         new_frame = {"origin": list(translated.toTuple()), "xDir": direction(frame["xDir"]), "normal": direction(frame["normal"])}
                     derived_key = self.name(feature["id"], ["instance", instance, key]) if op.endswith("pattern") else key
-                    if derived_key != key: self.body_lineage.setdefault(derived_key, set()).update({key, *self.body_lineage.get(key, set())})
+                    if body_copy:
+                        # A body copy explicitly retains the original. Its display attributes and
+                        # downstream references stay on that original; the copy is a separate body.
+                        derived_key = self.name(feature["id"], ["body-copy", key])
+                    elif derived_key != key:
+                        self.body_lineage.setdefault(derived_key, set()).update({key, *self.body_lineage.get(key, set())})
                     if op.endswith("pattern"):
                         for previous in self.equivalent_keys(key):
                             alias = self.name(feature["id"], ["instance", instance, previous])

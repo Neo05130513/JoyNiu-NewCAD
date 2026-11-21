@@ -286,6 +286,10 @@ def build_plan_shape(plan: dict[str, Any], *, progress: Callable[[dict[str, Any]
                 elif op in {"profile_extrude", "profile_revolve"}: history.generated_profile(feature, history_builder, generated_profile_faces, shape, plane)
                 elif history_builder: history.through(feature_id, [feature["input"]], history_builder, shape, generated_edges)
                 elif op in {"translate", "rotate", "mirror", "linear_pattern", "circular_pattern"}: history.transform(feature, shape, vector, number)
+                elif op == "body_edit" and feature["action"] in {"translate", "rotate", "copy"}:
+                    source_bodies = shapes[feature["input"]].val().Solids()
+                    selected_faces = {face for body in feature["bodies"] for face in source_bodies[body["index"]].Faces()}
+                    history.transform(feature, shape, vector, number, selected_faces=selected_faces)
                 elif op in {"surface_style", "surface_boundary"} and len(value.Faces()) == 1:
                     from .cad_topology import planar_face_frame
                     face = value.Faces()[0]
