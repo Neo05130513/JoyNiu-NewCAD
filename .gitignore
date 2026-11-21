@@ -19,3 +19,11 @@ data/
 
 # Local manual-modeling runtime cache
 /cad-feature-workspace/
+apps/api/cad-feature-workspace/
+
+# Local build output, generated deliverables and tool caches. These are
+# reproducible artefacts: output/ alone is several gigabytes of released
+# packages, so it must never enter the repository.
+output/
+.codex-build/
+.chart-data-*/
