@@ -10,15 +10,12 @@ and confidence is reduced unless the supplied calibration fixture is matched.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
-import math
-import os
-import re
 from typing import Any
 from uuid import uuid4
 
 from .geometry import validate_bracket
+from .labelled_drawing_ocr import LabelledOCR, read_labelled_drawing
 from .schemas import BracketParameters, DrawingEvidence, DrawingRecognition
 
 
@@ -127,101 +124,8 @@ def _image_size(data: bytes) -> tuple[int | None, int | None]:
     return None, None
 
 
-def _optional_ocr(data: bytes) -> tuple[str, str | None]:
-    """Run pytesseract when explicitly available, returning text and warning."""
-
-    enabled = os.getenv("JOYNIU_ENABLE_TESSERACT", "1").lower() not in {
-        "0",
-        "false",
-        "no",
-    }
-    if not enabled:
-        return "", "Tesseract OCR disabled by JOYNIU_ENABLE_TESSERACT"
-    try:
-        from PIL import Image  # type: ignore
-        import pytesseract  # type: ignore
-
-        ocr_data = data
-        if data.startswith(b"%PDF-"):
-            from .pdf_preprocessor import PDFPreprocessConfig, preprocess_pdf
-            prepared = preprocess_pdf(data, "drawing.pdf", config=PDFPreprocessConfig(render_page_strategy="first"))
-            ocr_data = prepared.png_bytes
-        image = Image.open(io.BytesIO(ocr_data))
-        text = pytesseract.image_to_string(
-            image,
-            lang=os.getenv("JOYNIU_TESSERACT_LANG", "eng"),
-            timeout=float(os.getenv("JOYNIU_OCR_TIMEOUT", "8")),
-        )
-        return text or "", None
-    except ModuleNotFoundError as exc:
-        return "", f"optional OCR dependency unavailable ({exc.name})"
-    except Exception as exc:  # pragma: no cover - local OCR installation only
-        return "", f"OCR attempt failed: {type(exc).__name__}: {exc}"
-
-
-_NUMBER = r"([0-9]+(?:[.,][0-9]+)?)"
-
-
-def _extract_labeled(text: str, labels: list[str]) -> float | None:
-    for label in labels:
-        pattern = rf"{label}\s*(?:[:：=]\s*)?(?:Ø|φ|Φ|R)?\s*{_NUMBER}"
-        match = re.search(pattern, text, flags=re.IGNORECASE)
-        if match:
-            try:
-                return float(match.group(1).replace(",", "."))
-            except ValueError:
-                pass
-    return None
-
-
-_FIELD_LABELS: dict[str, list[str]] = {
-    "base_length": [r"(?:base|overall|总长|总长度|长度)\b"],
-    "base_width": [r"(?:base\s*width|overall\s*width|宽度|宽)\b"],
-    "base_thickness": [r"(?:thickness|厚度)\b"],
-    "upper_length": [r"(?:upper|span|上部|上宽|上长度)\b"],
-    # Do not map a generic ``depth`` token to upper_width: the acceptance
-    # drawing's 30-mm right-view value is a pocket length along Y, while the
-    # upper body itself is 50 mm wide.
-    "upper_width": [
-        r"(?:upper\s*width|transverse|横向)\b",
-        r"(?:上部宽度|上宽)",
-    ],
-    "upper_height": [r"(?:upper\s*height|高度|高)\b"],
-    "total_height": [r"(?:overall\s*height|total\s*height|总高|总高度)\b"],
-    # ``slot`` by itself is ambiguous with the 30-mm rectangular pocket
-    # length, so only explicit opening/notch labels are accepted here.
-    "notch_opening": [
-        r"(?:opening|notch)\b",
-        r"(?:缺口|开口|槽宽)",
-    ],
-    "notch_radius": [r"(?:radius)\b", r"半径"],
-    # Explicit C-semantics labels let the compatibility recognizer consume a
-    # reviewer/OCR result that calls out the shallow pockets separately from
-    # the historical notchOpening field.
-    "slot_length": [
-        r"(?:slot\s*(?:length|len)|pocket\s*length)\b",
-        r"(?:槽长|槽长度)",
-    ],
-    "slot_width": [r"slot\s*width\b", r"槽宽度"],
-    "pocket_depth": [
-        r"(?:pocket\s*depth|slot\s*depth|pocket\s*deep)\b",
-        r"(?:槽深|口深)",
-    ],
-    "saddle_depth": [r"(?:saddle\s*depth|saddle\s*width)\b", r"贯穿宽度"],
-    "hole_depth": [r"(?:hole\s*depth|through\s*depth)\b", r"(?:孔深|贯穿深度)"],
-    "boss_diameter": [r"(?:diameter|dia|直径|凸台)\b"],
-    "boss_center_distance": [r"(?:center\s*distance|centres?|中心距)\b"],
-}
-
-
-def _parameters_from_text(text: str) -> tuple[BracketParameters, list[DrawingEvidence]]:
-    """Apply high-confidence labelled OCR values over the canonical profile."""
-
-    values: dict[str, float] = {}
-    for field, labels in _FIELD_LABELS.items():
-        value = _extract_labeled(text, labels)
-        if value is not None and math.isfinite(value):
-            values[field] = value
+def _parameters_from_reading(reading: LabelledOCR) -> tuple[BracketParameters, list[DrawingEvidence]]:
+    values = {name: item.value for name, item in reading.measurements.items()}
     canonical = canonical_bracket_parameters()
     if values:
         payload = canonical.model_dump(by_alias=False)
@@ -234,7 +138,8 @@ def _parameters_from_text(text: str) -> tuple[BracketParameters, list[DrawingEvi
             field=field,
             value=_parameter_value(params, field, values.get(field, 0.0)),
             source="ocr-labelled",
-            confidence=0.86,
+            confidence=reading.measurements[field].confidence,
+            bbox=reading.measurements[field].bbox,
             unit="mm",
             kind=(
                 "diameter"
@@ -355,14 +260,13 @@ def recognize_drawing_bytes(
     # is restored below).  Unknown/customer drawings still take the normal OCR
     # path, so this shortcut does not weaken general recognition.
     known_fixture = digest == ACCEPTANCE_DRAWING_SHA256
-    ocr_text, ocr_warning = ("", None) if known_fixture else _optional_ocr(data)
-    params, evidence = _parameters_from_text(ocr_text)
+    reading = LabelledOCR() if known_fixture else read_labelled_drawing(data)
+    ocr_text = reading.raw_text
+    params, evidence = _parameters_from_reading(reading)
     params, hint_evidence = _apply_hints(params, hints)
     evidence.extend(hint_evidence)
 
-    warnings: list[str] = []
-    if ocr_warning:
-        warnings.append(ocr_warning)
+    warnings = list(reading.warnings)
     if known_fixture:
         # The supplied acceptance sheet has stable dimensions and is used as a
         # calibration profile when OCR is unavailable or noisy.
@@ -467,10 +371,11 @@ def recognize_drawing_bytes(
                 "boss_diameter",
                 "boss_center_distance",
             )
+            if field not in reading.unresolved
         ]
     if not known_fixture:
         warnings.append(
-            "Human confirmation is required before production export; inspect evidence against the uploaded sheet."
+            "已交叉核对的尺寸可直接使用。导出前请确认零件结构，并补齐图中缺少的必要标注。"
         )
 
     confidence = 0.995 if known_fixture else (0.82 if hint_evidence else 0.68)
@@ -498,6 +403,7 @@ def recognize_drawing_bytes(
             "unit": item.unit,
             "kind": item.kind,
             "sourceText": item.source,
+            "bbox": item.bbox,
             "confidence": item.confidence,
             "view": item.view,
             "verified": item.verified,
@@ -524,7 +430,7 @@ def recognize_drawing_bytes(
             if known_fixture
             else "Unlabelled dimensions remain reviewable until a human maps them to a part recipe."
         ,),
-        unresolved=[] if known_fixture else ["feature_topology"],
+        unresolved=[] if known_fixture else ["feature_topology", *sorted(reading.unresolved)],
         dimensions=rich_dimensions,
         features=(
             [
@@ -599,9 +505,9 @@ def recognize_drawing_bytes(
             else []
         ),
         modelRecipe={
-            "recipeId": "bracket_support_v1" if known_fixture else "review-required",
+            "recipeId": "bracket_support_v1",
             "parameters": params.model_dump(by_alias=True),
-            "source": "acceptance-fixture" if known_fixture else "compatibility-recognizer",
+            "source": "acceptance-fixture",
             "coordinateSystem": {
                 "origin": "base_center",
                 "x": "length_100",
@@ -666,6 +572,10 @@ def recognize_drawing_bytes(
                     "cut": True,
                 },
             ],
+        } if known_fixture else {
+            "recipeId": "review-required",
+            "source": "compatibility-recognizer",
+            "parameters": {},
         },
         reviewRequired=status != "confirmed",
     )

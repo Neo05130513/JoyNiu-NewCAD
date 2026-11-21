@@ -21,24 +21,34 @@ dependencies = [
 geometry = [
   "cadquery>=2.4,<3",
 ]
+# These image-processing extras require Python 3.11+ for the patched decoder.
 dwg = [
   "ezdxf>=1.3,<2",
   "matplotlib>=3.8,<4",
-  "Pillow>=10,<12",
+  "Pillow>=13.0.0,<14",
 ]
 ocr = [
-  "Pillow>=10,<12",
+  "Pillow>=13.0.0,<14",
   "pytesseract>=0.3.13,<1",
 ]
 pdf = [
   "PyMuPDF>=1.24,<2",
-  "Pillow>=10,<12",
+  "Pillow>=13.0.0,<14",
 ]
 image = [
   "opencv-python-headless>=4.10,<6",
 ]
 payment = [
   "cryptography>=50.0.1,<51",
+]
+# Pin the tested image and transport stack in production builds and overlays.
+production = [
+  "Pillow==13.0.0",
+  "aiohttp==3.14.5",
+  "msgpack==1.2.4",
+  "multidict==6.9.1",
+  "yarl==1.25.1",
+  "pip==26.3",
 ]
 dev = [
   "httpx>=0.27,<1",

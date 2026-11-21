@@ -28,11 +28,13 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
+from .labelled_drawing_ocr import LabelledOCR, Observation, page_observations, read_labelled_drawing
 from .platform import ValidationError
 
 
@@ -288,6 +290,8 @@ class OCRProviderResult:
     engine: str = "unknown"
     confidence: float = 0.0
     warnings: tuple[str, ...] = ()
+    dimensions: tuple[DimensionEvidence, ...] | None = None
+    unresolved: tuple[str, ...] = ()
 
 
 class OCRProvider(Protocol):
@@ -303,14 +307,16 @@ class TesseractOCRProvider:
     :class:`OCRService` (or set ``JOYNIU_OCR_ENGINE=tesseract``).
     """
 
-    def __init__(self, executable: str | None = None, language: str = "eng") -> None:
+    def __init__(self, executable: str | None = None, language: str | None = None) -> None:
         self.executable = executable or shutil.which("tesseract")
-        self.language = language
+        self.language = language or os.getenv("JOYNIU_TESSERACT_LANG") or "eng"
         if not self.executable:
             raise ValidationError("tesseract executable was not found")
 
     def recognize(self, image_bytes: bytes, filename: str = "drawing.png") -> OCRProviderResult:
         suffix = Path(filename).suffix or ".png"
+        timeout = float(os.getenv("JOYNIU_OCR_TIMEOUT", "45"))
+        deadline = time.monotonic() + timeout
         with tempfile.TemporaryDirectory(prefix="joyniu-ocr-") as directory:
             image_path = Path(directory) / f"source{suffix}"
             image_path.write_bytes(image_bytes)
@@ -330,7 +336,7 @@ class TesseractOCRProvider:
                     check=False,
                     capture_output=True,
                     text=True,
-                    timeout=45,
+                    timeout=timeout,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 return OCRProviderResult(
@@ -340,18 +346,23 @@ class TesseractOCRProvider:
                 )
             if result.returncode != 0:
                 return OCRProviderResult(
-                    text=result.stderr.strip(),
+                    text="",
                     engine="tesseract",
                     warnings=("tesseract returned a non-zero status",),
                 )
             tokens: list[dict[str, Any]] = []
             text_parts: list[str] = []
-            reader = csv.DictReader(io.StringIO(result.stdout), delimiter="\t")
+            previous_line = None
+            reader = csv.DictReader(io.StringIO(result.stdout), delimiter="\t", quoting=csv.QUOTE_NONE)
             for row in reader:
                 value = (row.get("text") or "").strip()
                 if not value:
                     continue
+                line = tuple(row.get(key) for key in ("page_num", "block_num", "par_num", "line_num"))
+                if text_parts:
+                    text_parts.append(" " if line == previous_line else "\n")
                 text_parts.append(value)
+                previous_line = line
                 try:
                     confidence = float(row.get("conf") or 0) / 100.0
                     bbox = {
@@ -359,16 +370,37 @@ class TesseractOCRProvider:
                         "y": float(row.get("top") or 0),
                         "width": float(row.get("width") or 0),
                         "height": float(row.get("height") or 0),
+                        "page": int(row.get("page_num") or 1),
                     }
                 except ValueError:
                     confidence, bbox = 0.0, None
                 tokens.append({"text": value, "confidence": confidence, "bbox": bbox})
             confidences = [float(token["confidence"]) for token in tokens]
+            text = "".join(text_parts)
+            dimensions = None
+            unresolved: tuple[str, ...] = ()
+            warnings: tuple[str, ...] = ()
+            # The shared verifier reads one raster page. Multi-page documents
+            # retain their original per-page OCR evidence and coordinates.
+            if "level" in (reader.fieldnames or ()) and all(
+                item["bbox"] and item["bbox"]["page"] == 1 for item in tokens
+            ) and _image_dimensions(image_bytes) != (None, None):
+                sparse = page_observations(result.stdout)
+                if sparse:
+                    reading = read_labelled_drawing(image_bytes, sparse=sparse, lang=self.language, deadline=deadline)
+                    dimensions = _checked_dimensions(text, tokens, sparse, reading)
+                    unresolved = ("part_type", "feature_topology", *sorted(
+                        (set(sparse) | reading.unresolved) - reading.measurements.keys()
+                    ))
+                    warnings = tuple(reading.warnings)
             return OCRProviderResult(
-                text=" ".join(text_parts),
+                text=text,
                 tokens=tuple(tokens),
                 engine="tesseract",
                 confidence=sum(confidences) / len(confidences) if confidences else 0.0,
+                dimensions=dimensions,
+                unresolved=unresolved,
+                warnings=warnings,
             )
 
 
@@ -386,10 +418,30 @@ def _dimension_field(value: float, marker: str = "") -> tuple[str, str]:
 
 
 _DIMENSION_PATTERN = re.compile(
-    r"(?P<marker>[RrØøΦφ]|diam(?:eter)?|dia)?\s*"
-    r"(?P<value>\d+(?:[.,]\d+)?)\s*(?P<unit>mm|毫米|英寸|in)?",
+    r"(?P<marker>(?<![a-z])(?:R|diam(?:eter)?|dia)|[ØøΦφ])?[^\S\r\n]*"
+    r"(?P<value>\d+(?:[.,]\d+)?)[^\S\r\n]*(?P<unit>mm|毫米|英寸|in)?",
     re.IGNORECASE,
 )
+
+
+def _aligned_token_spans(
+    text: str, tokens: Sequence[Mapping[str, Any]],
+) -> list[tuple[int, int, Mapping[str, Any]]]:
+    """Index tokens only when their text agrees with the OCR transcription."""
+    spans = []
+    cursor = 0
+    for token in tokens:
+        word = str(token.get("text") or "").strip()
+        if not word:
+            continue
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        if not text.startswith(word, cursor):
+            return []
+        end = cursor + len(word)
+        spans.append((cursor, end, token))
+        cursor = end
+    return spans
 
 
 def parse_dimension_text(
@@ -406,6 +458,7 @@ def parse_dimension_text(
     """
 
     results: list[DimensionEvidence] = []
+    spans = _aligned_token_spans(text or "", tokens)
     token_index = 0
     for match in _DIMENSION_PATTERN.finditer(text or ""):
         marker = match.group("marker") or ""
@@ -422,9 +475,11 @@ def parse_dimension_text(
         field_name, kind = _dimension_field(value, marker)
         bbox = None
         confidence = 0.45
-        if token_index < len(tokens):
-            token = tokens[token_index]
+        start, end = match.span("value")
+        while token_index < len(spans) and spans[token_index][1] <= start:
             token_index += 1
+        if token_index < len(spans) and spans[token_index][0] <= start and end <= spans[token_index][1]:
+            token = spans[token_index][2]
             confidence = _clamp_confidence(token.get("confidence"), confidence)
             raw_bbox = token.get("bbox")
             if isinstance(raw_bbox, Mapping):
@@ -434,6 +489,7 @@ def parse_dimension_text(
                         float(raw_bbox.get("y", 0)),
                         float(raw_bbox.get("width", 0)),
                         float(raw_bbox.get("height", 0)),
+                        page=int(raw_bbox.get("page", 1)),
                     )
                 except (TypeError, ValueError):
                     bbox = None
@@ -449,6 +505,33 @@ def parse_dimension_text(
                 bbox=bbox,
             )
         )
+    return tuple(results)
+
+
+def _checked_dimensions(
+    text: str, tokens: Sequence[Mapping[str, Any]],
+    sparse: dict[str, list[Observation]], reading: LabelledOCR,
+) -> tuple[DimensionEvidence, ...]:
+    """Keep unlabelled callouts and replace each labelled numeral at its own pixel box."""
+    fields_by_box = {item.box: name for name, items in sparse.items() for item in items}
+    for name, item in reading.measurements.items():
+        fields_by_box.setdefault(item.box, name)
+    results = []
+    source_by_name = {}
+    for dimension in parse_dimension_text(text, tokens=tokens):
+        bbox = dimension.bbox
+        name = fields_by_box.get((bbox.x, bbox.y, bbox.x + bbox.width, bbox.y + bbox.height)) if bbox else None
+        if name is None:
+            results.append(dimension)
+        else:
+            source_by_name.setdefault(name, dimension.source_text)
+    for name, item in reading.measurements.items():
+        kind = {"boss_diameter": "diameter", "notch_radius": "radius"}.get(name, "linear")
+        results.append(DimensionEvidence(
+            id=_new_id("dim"), field=name, value=item.value, unit="mm", kind=kind,
+            source_text=source_by_name.get(name, f"{item.value:g} mm"),
+            confidence=item.confidence, bbox=BoundingBox(**item.bbox),
+        ))
     return tuple(results)
 
 
@@ -645,14 +728,14 @@ class OCRService:
         selected_provider = provider or self.provider
         if selected_provider is not None and self.enable_live_ocr:
             provider_result = selected_provider.recognize(payload, filename)
-            dimensions = parse_dimension_text(
-                provider_result.text, tokens=provider_result.tokens, default_unit="mm"
-            )
+            dimensions = provider_result.dimensions
+            if dimensions is None:
+                dimensions = parse_dimension_text(provider_result.text, tokens=provider_result.tokens, default_unit="mm")
             confidence = _clamp_confidence(provider_result.confidence, 0.0)
             warnings = tuple(provider_result.warnings)
             if not dimensions:
                 warnings += ("No explicit engineering dimensions were detected",)
-            unresolved = tuple(
+            unresolved = provider_result.unresolved + tuple(
                 item.field for item in dimensions if item.field == "unclassified"
             )
             return DrawingRecognition(

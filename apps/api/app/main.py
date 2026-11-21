@@ -11,7 +11,10 @@ evidence and CAM/NC release records; use ``JOYNIU_DB`` to choose its database.
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import os
 from pathlib import Path
@@ -52,6 +55,7 @@ from .schemas import (
 
 
 MAX_DRAWING_BYTES = int(os.getenv("JOYNIU_MAX_DRAWING_BYTES", str(20 * 1024 * 1024)))
+_DRAWING_OCR_WORKERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="drawing-ocr")
 
 app = FastAPI(
     title="JoyNiu NewCAD API",
@@ -569,11 +573,10 @@ async def recognize_drawing(
             detail="upload must be an image (PNG/JPEG/GIF), PDF or DXF/DWG",
         )
     raw_hints = hints_json or hints
-    result = recognize_drawing_bytes(
-        data,
-        filename=file.filename or "drawing",
-        hints=parse_hints_json(raw_hints),
+    recognize = partial(
+        recognize_drawing_bytes, data, filename=file.filename or "drawing", hints=parse_hints_json(raw_hints),
     )
+    result = await asyncio.get_running_loop().run_in_executor(_DRAWING_OCR_WORKERS, recognize)
     _drawings[result.id] = result
     return result
 
