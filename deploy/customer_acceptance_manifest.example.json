@@ -1,0 +1,31 @@
+{
+  "format": "joyniu-customer-acceptance-v1",
+  "targetRelease": "v0.5.x",
+  "notes": "记录 10–20 张真实客户工程图从上传、双读核对、确认、STEP 导出到目标 CAD 软件往返验证的完整证据。",
+  "samples": [
+    {
+      "drawingId": "sample-01-bracket",
+      "sourceType": "jpg",
+      "scenario": "完整标注零件首次建模",
+      "targetCadSoftware": "SolidWorks 2024",
+      "status": "pending",
+      "keyDimensionErrorsMm": [],
+      "elapsedSeconds": null,
+      "stepVerified": false,
+      "externalCadRoundtripPassed": false,
+      "reviewerNotes": ""
+    },
+    {
+      "drawingId": "sample-02-dwg-assembly",
+      "sourceType": "dwg",
+      "scenario": "原生 DWG 导入、编辑、回写与往返核对",
+      "targetCadSoftware": "AutoCAD 2024",
+      "status": "pending",
+      "keyDimensionErrorsMm": [],
+      "elapsedSeconds": null,
+      "stepVerified": false,
+      "externalCadRoundtripPassed": false,
+      "reviewerNotes": ""
+    }
+  ]
+}

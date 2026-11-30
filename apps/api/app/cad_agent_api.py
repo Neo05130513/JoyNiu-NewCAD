@@ -424,7 +424,13 @@ def create_cad_agent_router(services, store: CadRunStore, *, prefix: str = "/api
     @router.get("/cad-agent/capabilities")
     async def capabilities():
         from .cad_plan import cad_plan_schema
-        return {"version": "cad-agent-v1", "planSchema": cad_plan_schema(), "formats": ["step", "glb"], "confirmationRequired": True}
+        return {
+            "version": "cad-agent-v1",
+            "planSchema": cad_plan_schema(),
+            "formats": ["step", "glb"],
+            "confirmationRequired": True,
+            "queue": registry.queue_snapshot(),
+        }
 
     @router.post("/cad-agent/run")
     async def run(request: Request, message: str = Form(""), modelState: str = Form("{}"),

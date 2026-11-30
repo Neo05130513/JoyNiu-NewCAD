@@ -16,5 +16,9 @@
   "providerFailureWarningCount": 3,
   "retentionKeep": 0,
   "retentionMinAgeDays": 7,
-  "restartTimeoutSeconds": 180
+  "restartTimeoutSeconds": 180,
+  "scratchRetentionDays": 30,
+  "checkAiProvider": false,
+  "alertWebhookUrl": "",
+  "alertWebhookTimeoutSeconds": 10
 }

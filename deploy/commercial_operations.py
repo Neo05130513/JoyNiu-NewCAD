@@ -18,8 +18,10 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 import time
-from urllib.request import urlopen
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 try:
@@ -40,6 +42,8 @@ DEFAULTS = {
     "runningWarningMinutes": 60, "providerWarningMinutes": 30,
     "providerFailureWarningCount": 3, "backupMaxAgeHours": 26, "backupIntervalHours": 24,
     "retentionKeep": 0, "retentionMinAgeDays": 7, "restartTimeoutSeconds": 180,
+    "scratchRetentionDays": 30,
+    "checkAiProvider": False, "alertWebhookUrl": "", "alertWebhookTimeoutSeconds": 10,
 }
 
 
@@ -68,8 +72,8 @@ def configuration(path):
     for left, right in ((root, backups), (root, reports), (backups, reports)):
         if left == right or left in right.parents or right in left.parents:
             raise ValueError("Deployment, backups and reports must be disjoint trees")
-    if type(result["backupEnabled"]) is not bool:
-        raise ValueError("backupEnabled must be boolean")
+    if type(result["backupEnabled"]) is not bool or type(result["checkAiProvider"]) is not bool:
+        raise ValueError("backupEnabled and checkAiProvider must be boolean")
     for key, default in DEFAULTS.items():
         if type(default) is int and (type(result[key]) is not int or result[key] < 0):
             raise ValueError("Operations thresholds must be nonnegative integers")
@@ -77,6 +81,23 @@ def configuration(path):
         raise ValueError("Invalid disk thresholds")
     if not 1 <= result["restartTimeoutSeconds"] <= 600 or result["retentionMinAgeDays"] < 1:
         raise ValueError("Invalid recovery or retention bounds")
+    if result["scratchRetentionDays"] < 1:
+        raise ValueError("scratchRetentionDays must be at least 1")
+    if not 1 <= result["alertWebhookTimeoutSeconds"] <= 60:
+        raise ValueError("Invalid webhook timeout")
+    webhook_url = result["alertWebhookUrl"]
+    if not isinstance(webhook_url, str):
+        raise ValueError("alertWebhookUrl must be a string")
+    webhook_url = webhook_url.strip()
+    result["alertWebhookUrl"] = webhook_url
+    if webhook_url:
+        parsed_webhook = urlsplit(webhook_url)
+        if parsed_webhook.username or parsed_webhook.password or not parsed_webhook.hostname:
+            raise ValueError("Invalid alertWebhookUrl")
+        if parsed_webhook.scheme == "http" and parsed_webhook.hostname not in {"127.0.0.1", "localhost"}:
+            raise ValueError("External alertWebhookUrl must use HTTPS")
+        if parsed_webhook.scheme not in {"https", "http"}:
+            raise ValueError("Invalid alertWebhookUrl scheme")
     if not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?", result["baseUrl"]):
         raise ValueError("Use the host loopback Web endpoint")
     return result
@@ -186,6 +207,13 @@ class Host:
             raise ValueError("Coordinated backup gate is not installed")
         return result
 
+    def ai_status(self):
+        with urlopen(self.config["baseUrl"] + "/api/v1/ai/status", timeout=5) as response:
+            result = json.load(response)
+        if not isinstance(result, dict):
+            raise ValueError("Invalid AI status payload")
+        return result
+
     def jobs(self):
         return read_jobs(self.config["root"])
 
@@ -269,6 +297,26 @@ def retention(config, *, apply=False, current=None):
             "candidates": [path.name for _, path in candidates], "deleted": deleted}
 
 
+def send_alert_webhook(url, report, timeout=10):
+    payload = json.dumps({
+        "format": FORMAT,
+        "generatedAt": report["generatedAt"],
+        "status": report["status"],
+        "alerts": report["alerts"],
+    }, ensure_ascii=False).encode("utf-8")
+    request = Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "JoyNiu-Operations-Monitor/1",
+        },
+    )
+    with urlopen(request, timeout=timeout) as response:
+        return getattr(response, "status", 200)
+
+
 def monitor(config, host=None):
     host = host or Host(config)
     alerts, checks = [], {}
@@ -283,6 +331,9 @@ def monitor(config, host=None):
             rows = [row for row in services if row["service"] == service]
             if len(rows) != 1 or rows[0]["state"] != "running" or (service == "api" and rows[0]["health"] != "healthy"):
                 alert(service + "_unhealthy", "critical")
+        egress_rows = [row for row in services if row["service"] == "cad-egress"]
+        if any(row.get("state") != "running" for row in egress_rows):
+            alert("cad_egress_unhealthy", "critical")
     except Exception:
         checks["services"] = None
         alert("service_check_failed", "critical")
@@ -347,9 +398,41 @@ def monitor(config, host=None):
         checks["lastBackupAttempt"] = None
     except (OSError, ValueError):
         alert("backup_attempt_report_unreadable")
-    report = {"format": FORMAT, "generatedAt": stamp(), "checks": checks, "alerts": alerts,
-              "status": "critical" if any(item["severity"] == "critical" for item in alerts) else "warning" if alerts else "ok",
-              "notifications": {"configured": False, "delivery": "local_report_only"},
+    if config.get("checkAiProvider"):
+        try:
+            raw_ai = host.ai_status()
+            selected = raw_ai.get("cadProvider") if isinstance(raw_ai.get("cadProvider"), dict) else raw_ai
+            provider_check = {
+                key: selected[key]
+                for key in ("mode", "configured", "binaryAvailable", "proxyConfigured")
+                if key in selected
+            }
+            checks["aiProvider"] = provider_check
+            if provider_check.get("configured") is not True or provider_check.get("binaryAvailable") is False:
+                alert("ai_provider_unconfigured", "critical")
+        except Exception:
+            checks["aiProvider"] = None
+            alert("ai_provider_check_failed", "warning")
+    generated_at = stamp()
+    status_value = "critical" if any(item["severity"] == "critical" for item in alerts) else "warning" if alerts else "ok"
+    webhook_url = config.get("alertWebhookUrl", "")
+    if not webhook_url:
+        notifications = {"configured": False, "delivery": "local_report_only"}
+    elif alerts:
+        try:
+            send_alert_webhook(
+                webhook_url,
+                {"format": FORMAT, "generatedAt": generated_at, "status": status_value, "alerts": alerts},
+                timeout=config.get("alertWebhookTimeoutSeconds", 10),
+            )
+            notifications = {"configured": True, "delivery": "webhook", "sent": True, "skipped": False}
+        except Exception:
+            notifications = {"configured": True, "delivery": "webhook", "sent": False, "skipped": False}
+    else:
+        notifications = {"configured": True, "delivery": "webhook", "sent": False, "skipped": True}
+    report = {"format": FORMAT, "generatedAt": generated_at, "checks": checks, "alerts": alerts,
+              "status": status_value,
+              "notifications": notifications,
               "offsiteBackup": {"configured": False, "verified": False}}
     atomic_json(Path(config["reportRoot"]) / "status.json", report)
     return report
@@ -534,12 +617,28 @@ def coordinated_backup(config, host=None, *, execute=False):
     return result
 
 
+def prune_scratch(config, *, apply=False, current=None):
+    api_root = str((Path(__file__).resolve().parents[1] / "apps/api"))
+    if api_root not in sys.path:
+        sys.path.insert(0, api_root)
+    from app.cad_agent_store import CadRunStore
+
+    store = CadRunStore(Path(config["root"]) / "data/cad-agent")
+    summary = store.prune_expired_runs(
+        max_age_days=config["scratchRetentionDays"],
+        dry_run=not apply,
+        now=current,
+    )
+    return {"format": FORMAT, "generatedAt": stamp(), **summary}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("monitor", "backup", "recover", "retention"))
+    parser.add_argument("command", choices=("monitor", "backup", "recover", "retention", "prune-scratch"))
     parser.add_argument("--config", required=True)
     parser.add_argument("--execute", action="store_true", help="Enable the explicitly configured backup stop/start sequence")
     parser.add_argument("--apply-retention", action="store_true", help="Delete only eligible tool-created verified backup sets")
+    parser.add_argument("--apply-prune", action="store_true", help="Delete only eligible expired scratch build directories")
     args = parser.parse_args()
     config = None
     try:
@@ -555,6 +654,9 @@ def main():
             result = coordinated_backup(config, execute=args.execute)
         elif args.command == "monitor":
             result = monitor(config)
+        elif args.command == "prune-scratch":
+            with action_lock(reports / "action.lock"):
+                result = prune_scratch(config, apply=args.apply_prune)
         else:
             with action_lock(reports / "action.lock"):
                 result = recover(config) if args.command == "recover" else retention(config, apply=args.apply_retention)

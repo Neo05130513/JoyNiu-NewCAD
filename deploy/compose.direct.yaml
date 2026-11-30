@@ -1,0 +1,15 @@
+# Official direct Responses API overlay for CAD workloads (no Codex CLI or
+# Mihomo egress sidecar required). Pair with the base compose.yaml:
+#   COMPOSE_FILE=compose.yaml:deploy/compose.direct.yaml
+# Keep JOYNIU_CAD_DIRECT_API_KEY / JOYNIU_CAD_DIRECT_API_KEY_FILE inside
+# ./deploy/.env.production (or mounted read-only under /run/secrets).
+services:
+  api:
+    environment:
+      JOYNIU_CAD_PROVIDER: direct
+      JOYNIU_CAD_DIRECT_BASE_URL: ${JOYNIU_CAD_DIRECT_BASE_URL:-https://api.openai.com/v1}
+      JOYNIU_CAD_DIRECT_MODEL: ${JOYNIU_CAD_DIRECT_MODEL:-gpt-5.4}
+      JOYNIU_CAD_DIRECT_REASONING_EFFORT: ${JOYNIU_CAD_DIRECT_REASONING_EFFORT:-high}
+      JOYNIU_CAD_MAX_CONCURRENT_RUNS: ${JOYNIU_CAD_MAX_CONCURRENT_RUNS:-2}
+      JOYNIU_CAD_MAX_QUEUED_RUNS: ${JOYNIU_CAD_MAX_QUEUED_RUNS:-20}
+      JOYNIU_CAD_MAX_ACTIVE_PER_USER: ${JOYNIU_CAD_MAX_ACTIVE_PER_USER:-2}

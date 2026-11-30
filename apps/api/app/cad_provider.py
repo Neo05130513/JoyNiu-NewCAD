@@ -9,10 +9,17 @@ def uses_codex() -> bool:
     return os.environ.get("JOYNIU_CAD_PROVIDER", "relay").strip().casefold() == "codex"
 
 
+def uses_direct() -> bool:
+    return os.environ.get("JOYNIU_CAD_PROVIDER", "relay").strip().casefold() in {"direct", "openai"}
+
+
 def configured_cad_provider():
     if uses_codex():
         from .cad_codex_provider import CodexCadProvider
         return CodexCadProvider()
+    if uses_direct():
+        from .cad_direct_provider import DirectResponsesCadProvider
+        return DirectResponsesCadProvider()
     return None
 
 
@@ -49,5 +56,10 @@ def same_reading_engine(reading, current):
         # Legacy injected readers had no engine metadata. They cannot stand
         # in for a fresh reading after explicitly selecting the Codex engine.
         return current.get("mode") != "codex"
+    prev_name = previous.get("name")
+    curr_name = current.get("name")
+    if isinstance(prev_name, str) and prev_name and isinstance(curr_name, str) and curr_name:
+        if prev_name != curr_name:
+            return False
     return (previous.get("mode", "remote") == current.get("mode", "remote")
             and previous.get("model") == current.get("model"))

@@ -10,9 +10,11 @@ import json
 import os
 import sqlite3
 import threading
+from typing import Any
 from uuid import uuid4
 
 from .cad_agent_store import PROCESS_INSTANCE
+from .sqlite_utils import sqlite_session
 
 
 ACTIVE = {"queued", "running", "cancel_requested"}
@@ -79,9 +81,7 @@ class CadJobRegistry:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN worker_instance TEXT NOT NULL DEFAULT ''")
 
     def _connect(self):
-        db = sqlite3.connect(self.database, timeout=15)
-        db.row_factory = sqlite3.Row
-        return db
+        return sqlite_session(self.database, timeout=15, row_factory=sqlite3.Row)
 
     @staticmethod
     def identity(row):
@@ -318,3 +318,24 @@ class CadJobRegistry:
                 continue
             with self._connect() as db:
                 db.execute("UPDATE cad_provider_calls SET delivered=1 WHERE call_id=?", (row["call_id"],))
+
+    def queue_snapshot(self) -> dict[str, Any]:
+        with self._connect() as db:
+            counts = dict(db.execute("SELECT status, count(*) FROM cad_job_attempts GROUP BY status").fetchall())
+            running_ops = int(
+                db.execute("SELECT count(*) FROM cad_billing_operations WHERE status='running'").fetchone()[0]
+            )
+        running = int(counts.get("running", 0))
+        queued = int(counts.get("queued", 0))
+        cancel_requested = int(counts.get("cancel_requested", 0))
+        active_slots = running + cancel_requested + running_ops
+        return {
+            "maxConcurrent": self.max_concurrent,
+            "maxQueued": self.max_queued,
+            "maxPerOwner": self.max_per_owner,
+            "running": running,
+            "queued": queued,
+            "cancelRequested": cancel_requested,
+            "runningOperations": running_ops,
+            "availableSlots": max(0, self.max_concurrent - active_slots),
+        }

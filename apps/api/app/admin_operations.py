@@ -23,6 +23,7 @@ from uuid import uuid4
 from .platform import AuthorizationError, ConflictError, NotFoundError, ValidationError
 from .cad_job_registry import CadJobRegistry
 from .operations_report import read_operations_report
+from .sqlite_utils import open_sqlite
 
 STATUSES = frozenset({'queued', 'running', 'cancel_requested', 'needs_input', 'review_required', 'ready', 'failed', 'interrupted', 'cancelled'})
 ACTIVE = frozenset({'queued', 'running', 'cancel_requested'})
@@ -119,10 +120,23 @@ class AdminOperationsService:
         self.registry = CadJobRegistry(cad_store)
         self.billing, self.policy = billing, billing_policy
         self._lock = threading.RLock()
-        self._cad = sqlite3.connect(cad_store.database, timeout=15, check_same_thread=False)
-        self._cad.row_factory = sqlite3.Row
+        self._cad = open_sqlite(
+            cad_store.database,
+            timeout=15,
+            check_same_thread=False,
+            row_factory=sqlite3.Row,
+        )
         self._owns_platform = database is not None and str(database) != str(self.auth.database)
-        self._platform = sqlite3.connect(database, timeout=15, check_same_thread=False) if self._owns_platform else self.auth._connection
+        self._platform = (
+            open_sqlite(
+                database,
+                timeout=15,
+                check_same_thread=False,
+                row_factory=sqlite3.Row,
+            )
+            if self._owns_platform
+            else self.auth._connection
+        )
         self._platform.row_factory = sqlite3.Row
         self._cad.executescript('''
           CREATE TABLE IF NOT EXISTS admin_operations_audit (
@@ -744,9 +758,19 @@ class AdminOperationsService:
                 databases[key] = False
         with self._lock:
             running_operations = self._cad.execute("SELECT count(*) FROM cad_billing_operations WHERE status='running'").fetchone()[0]
-        provider = 'codex' if os.getenv('JOYNIU_CAD_PROVIDER','relay').strip().lower() == 'codex' else 'relay'
-        configured_model = os.getenv('JOYNIU_CAD_CODEX_MODEL','gpt-6-astra') if provider == 'codex' else (os.getenv('JOYNIU_LLM_MODEL') or os.getenv('JOYNIU_AI_MODEL') or 'gpt-5.6-sol')
-        effort = os.getenv('JOYNIU_LLM_REASONING_EFFORT') or os.getenv('JOYNIU_AI_REASONING_EFFORT') or 'high'
+        raw_provider = os.getenv('JOYNIU_CAD_PROVIDER', 'relay').strip().lower()
+        if raw_provider == 'codex':
+            provider = 'codex'
+            configured_model = os.getenv('JOYNIU_CAD_CODEX_MODEL', 'gpt-6-astra')
+            effort = os.getenv('JOYNIU_LLM_REASONING_EFFORT') or os.getenv('JOYNIU_AI_REASONING_EFFORT') or 'high'
+        elif raw_provider in {'direct', 'openai'}:
+            provider = 'direct'
+            configured_model = os.getenv('JOYNIU_CAD_DIRECT_MODEL', 'gpt-5.4')
+            effort = os.getenv('JOYNIU_CAD_DIRECT_REASONING_EFFORT') or os.getenv('JOYNIU_LLM_REASONING_EFFORT') or os.getenv('JOYNIU_AI_REASONING_EFFORT') or 'high'
+        else:
+            provider = 'relay'
+            configured_model = os.getenv('JOYNIU_LLM_MODEL') or os.getenv('JOYNIU_AI_MODEL') or 'gpt-5.6-sol'
+            effort = os.getenv('JOYNIU_LLM_REASONING_EFFORT') or os.getenv('JOYNIU_AI_REASONING_EFFORT') or 'high'
         effort = effort.strip().lower()
         if effort not in {'low','medium','high','xhigh','max','ultra'}:
             effort = 'high'

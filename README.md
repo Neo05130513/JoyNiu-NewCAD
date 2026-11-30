@@ -90,6 +90,17 @@ JOYNIU_CAD_CODEX_MODEL=gpt-6-astra
 
 Codex 引擎依赖该电脑已安装并登录的 CLI；界面“已配置”仅表示找到可执行文件，调用时仍可能因认证、额度或模型权限失败。软件沿用 CLI 登录，不读取/复制认证文件，不继承服务端 API 密钥。每次推理使用临时目录、只读沙箱、关闭已知工具入口、无持久会话，并严格检查最终 JSON 与完成事件；CAD 构造仍由受限计划执行器负责。CLI 是可信本机进程，这些设置不等于独立操作系统账户的访问隔离。模型切换后重新读取原图和尺寸依据，旧草稿保留以供核对。旧配方聊天仍使用原中转站配置。
 
+如需直接使用官方/兼容 OpenAI Responses API（不依赖本机 Codex CLI 与 `cad-egress` 代理），可切换直连通道并搭配 `deploy/compose.direct.yaml`：
+
+```dotenv
+JOYNIU_CAD_PROVIDER=direct
+JOYNIU_CAD_DIRECT_BASE_URL=https://api.openai.com/v1
+JOYNIU_CAD_DIRECT_MODEL=gpt-5.4
+JOYNIU_CAD_DIRECT_API_KEY_FILE=/absolute/path/to/direct-openai-key.txt
+# 可选：同时适当放宽单机并发队列
+JOYNIU_CAD_MAX_CONCURRENT_RUNS=2
+```
+
 `JOYNIU_CAD_AGENT_DIR` 可配置原图、模型与修订存储目录，默认是 `apps/api/data/cad-agent`；`JOYNIU_CAD_AGENT_TIMEOUT_SECONDS` 默认 1200 秒，每次请求最多 20 个建模工具步骤。1200 秒是按"双读 + 6–10 个建模回合"算的：较慢的推理模型每回合 40–70 秒，光建模循环就要 4–7 分钟，旧默认 900 秒常在循环结束前耗尽。nginx 的 `proxy_read_timeout` 配在 1300 秒，保证代理不会比应用先超时。独立读图器 v2 按实际墨迹和留白将每张栅格图分为最多四个内容区域，最多四个请求并行，共享读图窗口并计入总预算；没有可靠分区时读取整图。区域只是导航范围，不被当作已识别的投影视图。
 
 单个内容区域周围有大块空白时，会保留全部墨迹并增加局部放大图，完整原图仍一起输入。独立尺寸转录默认使用 `medium` 推理（全局为 `low` 时保留 `low`）；可用 `JOYNIU_CAD_SOURCE_REASONING_EFFORT` 显式覆盖。空间推断和建模仍使用各自实际配置，候选读数始终需要后续核对。
@@ -120,7 +131,7 @@ Codex 引擎依赖该电脑已安装并登录的 CLI；界面“已配置”仅�
 
 早期中转站原图盲测未通过：`10.jpg` 后续实际 STEP 为21/24项，但中央桥缺失，形体对称差25.44%；`3.jpg` 仍出现尺寸端点和孔槽误读，未生成 STEP。独立视觉也可能漏检，不能把候选数量、部分量测或模型自评当作完整复刻成功。各次实跑、外部审计和历史结果见[续修验收记录](docs/cad-agent-autonomy-2026-09-09.md)。
 
-最终完整回归：后端1142项、前端153项通过，生产构建通过。确定性测试不替代复杂原图的实际验收。
+仓库已配置 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)），当前自动化回归基线已扩展至后端 2,580+ 项、前端 805+ 项，生产分包构建通过。确定性测试不替代复杂原图的实际验收。
 
 ## 本地启动
 
@@ -352,6 +363,10 @@ CAM 碰撞门禁和审核者/放行者分离；开口夹紧座测试额外覆盖
 AI 候选 → 客户确认 → 通用几何生成的交接。API 集成测试在安装 FastAPI 开发依赖后自动运行；
 CadQuery/OCCT 可选依赖不存在时相关实体回读用例会跳过，不能据此声称已通过生产验收。
 
+- [docs/ARCHITECTURE-CURRENT.md](docs/ARCHITECTURE-CURRENT.md)：当前架构全景、安全/稳定性基线、Compose 叠加矩阵与上线门禁索引。
+- [docs/chain-server-side-20261123.md](docs/chain-server-side-20261123.md)：服务器端完整请求与容器链路说明。
+- [deploy/commercial_readiness_check.py](deploy/commercial_readiness_check.py)：上线前条款、实图验收与线上状态只读校验门禁。
+- [docs/commercial-terms-draft.md](docs/commercial-terms-draft.md)：服务条款、隐私说明与积分规则待补齐草稿。
 - [Product-Spec.md](Product-Spec.md)：产品定位、图纸验收约束、能力矩阵和版本路线。
 - [docs/CHANGELOG.md](docs/CHANGELOG.md)：版本变更、已知限制和升级说明。
 - [apps/api/README_PLATFORM.md](apps/api/README_PLATFORM.md)：平台服务 API 与安全策略。
