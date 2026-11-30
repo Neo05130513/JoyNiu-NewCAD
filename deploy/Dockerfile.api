@@ -74,4 +74,4 @@ RUN dwgread --version && dxf2dwg --version && joyniu-native-dwg-adapter --versio
 # The host bind mount must also be owned by UID/GID 10001 before startup.
 USER 10001:10001
 EXPOSE 8010
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8010", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8010", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", "--no-access-log"]

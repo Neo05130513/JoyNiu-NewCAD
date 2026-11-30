@@ -17,6 +17,12 @@
 !deploy/.cache/
 !deploy/.cache/mihomo-v1.19.30.gz
 !deploy/nginx.conf
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!src/
+!src/**
 !dist/
 !dist/**
 

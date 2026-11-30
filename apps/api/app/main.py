@@ -12,12 +12,14 @@ evidence and CAM/NC release records; use ``JOYNIU_DB`` to choose its database.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import partial
 import hashlib
 import os
 from pathlib import Path
+import re
 from typing import Any, Mapping
 from uuid import uuid4
 
@@ -27,6 +29,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
 
 from . import __version__
+from .bounded_cache import BoundedTTLCache
 from .download_headers import attachment_content_disposition
 from .geometry import (
     GeneratedArtifact,
@@ -69,25 +72,40 @@ app = FastAPI(
 from .operations_gate import OperationsGateMiddleware
 app.add_middleware(OperationsGateMiddleware)
 
-origins = [
-    item.strip()
-    for item in os.getenv(
-        "JOYNIU_CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173",
-    ).split(",")
-    if item.strip()
-]
-# Local Vite ports are intentionally flexible during development (the API is
-# commonly started on 8010 while a second preview runs on 5174/5175).  Keep
-# the permissive rule limited to loopback; production deployments should set
-# JOYNIU_CORS_ORIGINS explicitly and can disable this regex.
-local_origin_regex = os.getenv(
-    "JOYNIU_CORS_ORIGIN_REGEX",
-    r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-)
+def _positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return default
+    return value if value >= 1 else default
+
+
+def _resolve_cors_settings(env: Mapping[str, str] | None = None) -> tuple[list[str], str | None]:
+    source = os.environ if env is None else env
+    if "JOYNIU_CORS_ORIGINS" in source:
+        origins = [
+            item.strip()
+            for item in source["JOYNIU_CORS_ORIGINS"].split(",")
+            if item.strip()
+        ]
+    else:
+        origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+    if "JOYNIU_CORS_ORIGIN_REGEX" in source:
+        raw_regex = source["JOYNIU_CORS_ORIGIN_REGEX"].strip()
+        origin_regex = raw_regex or None
+    else:
+        origin_regex = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+    return origins, origin_regex
+
+
+origins, local_origin_regex = _resolve_cors_settings()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins or ["*"],
+    allow_origins=origins,
     allow_origin_regex=local_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
@@ -95,10 +113,96 @@ app.add_middleware(
 )
 
 
-_drawings: dict[str, DrawingRecognition] = {}
-_artifacts: dict[str, dict[str, Any]] = {}
-_requests: dict[str, GeometryResponse] = {}
-_model_requests: dict[str, ModelGeometryResponse] = {}
+_LEGACY_CACHE_MAX_ITEMS = _positive_int_env("JOYNIU_LEGACY_CACHE_MAX_ITEMS", 256)
+_LEGACY_CACHE_TTL_SECONDS = _positive_int_env("JOYNIU_LEGACY_CACHE_TTL_SECONDS", 3600)
+_LEGACY_ARTIFACT_MAX_BYTES = _positive_int_env("JOYNIU_LEGACY_ARTIFACT_MAX_BYTES", 256 * 1024 * 1024)
+
+
+def _artifact_byte_size(item: Any) -> int:
+    if isinstance(item, Mapping):
+        data = item.get("data")
+        if isinstance(data, (bytes, bytearray)):
+            return len(data)
+    return 0
+
+
+_drawings: MutableMapping[str, DrawingRecognition] = BoundedTTLCache(
+    max_items=_LEGACY_CACHE_MAX_ITEMS,
+    ttl_seconds=_LEGACY_CACHE_TTL_SECONDS,
+)
+_artifacts: MutableMapping[str, dict[str, Any]] = BoundedTTLCache(
+    max_items=_LEGACY_CACHE_MAX_ITEMS,
+    ttl_seconds=_LEGACY_CACHE_TTL_SECONDS,
+    max_bytes=_LEGACY_ARTIFACT_MAX_BYTES,
+    size_fn=_artifact_byte_size,
+)
+_requests: MutableMapping[str, GeometryResponse] = BoundedTTLCache(
+    max_items=_LEGACY_CACHE_MAX_ITEMS,
+    ttl_seconds=_LEGACY_CACHE_TTL_SECONDS,
+)
+_model_requests: MutableMapping[str, ModelGeometryResponse] = BoundedTTLCache(
+    max_items=_LEGACY_CACHE_MAX_ITEMS,
+    ttl_seconds=_LEGACY_CACHE_TTL_SECONDS,
+)
+_drawing_owners: MutableMapping[str, str] = BoundedTTLCache(
+    max_items=_LEGACY_CACHE_MAX_ITEMS,
+    ttl_seconds=_LEGACY_CACHE_TTL_SECONDS,
+)
+_request_owners: MutableMapping[str, str] = BoundedTTLCache(
+    max_items=_LEGACY_CACHE_MAX_ITEMS,
+    ttl_seconds=_LEGACY_CACHE_TTL_SECONDS,
+)
+
+
+def _legacy_geometry_auth_required() -> bool:
+    override = os.getenv("JOYNIU_LEGACY_GEOMETRY_REQUIRE_AUTH")
+    if override is not None:
+        normalized = override.strip().casefold()
+        if normalized in {"1", "true", "yes"}:
+            return True
+        if normalized in {"0", "false", "no"}:
+            return False
+    return os.getenv("JOYNIU_ENV", "").strip().casefold() in {"production", "prod"}
+
+
+def _require_legacy_geometry_access(authorization: str | None) -> Any | None:
+    if _legacy_geometry_auth_required():
+        if platform_services is None:
+            raise HTTPException(
+                status_code=503,
+                detail="platform authentication service is unavailable",
+            )
+        from .platform import PlatformError
+        from .platform_api import _domain_http_exception, _token_user
+
+        try:
+            return _token_user(platform_services, authorization)
+        except PlatformError as exc:
+            raise _domain_http_exception(exc)
+    if authorization and platform_services is not None:
+        from .platform import PlatformError
+        from .platform_api import _domain_http_exception, _token_user
+
+        try:
+            return _token_user(platform_services, authorization)
+        except PlatformError as exc:
+            raise _domain_http_exception(exc)
+    return None
+
+
+def _check_legacy_resource_owner(owner_id: str | None, actor: Any | None) -> None:
+    if owner_id is None:
+        return
+    if actor is None:
+        raise HTTPException(status_code=401, detail="bearer token is required")
+    if getattr(actor, "id", None) == owner_id:
+        return
+    if platform_services is not None:
+        from .platform_api import _is_admin_actor
+
+        if _is_admin_actor(platform_services, actor):
+            return
+    raise HTTPException(status_code=403, detail="access denied for resource owner")
 
 # ``recognition.py`` is intentionally backwards-compatible: when no OCR
 # dimension can be recovered it returns a complete canonical bracket profile
@@ -429,11 +533,23 @@ async def health() -> dict[str, Any]:
 
 @app.post("/api/pdf/inspect", tags=["drawings"])
 @app.post("/api/v1/pdf/inspect", tags=["drawings"], include_in_schema=False)
-async def inspect_pdf(file: UploadFile = File(..., description="PDF drawing")) -> dict[str, Any]:
+async def inspect_pdf(
+    file: UploadFile = File(..., description="PDF drawing"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_legacy_geometry_access(authorization)
     from .pdf_preprocessor import PDFInputError, PDFInputTooLargeError, PDFPasswordError, PDFPreprocessError, preprocess_pdf
-    data = await file.read()
+    data = await file.read(MAX_DRAWING_BYTES + 1)
+    if len(data) > MAX_DRAWING_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "errorType": "pdf_input_too_large",
+                "message": f"PDF exceeds {MAX_DRAWING_BYTES} byte upload limit",
+            },
+        )
     try:
-        result = preprocess_pdf(data, file.filename or "drawing.pdf")
+        result = await asyncio.to_thread(preprocess_pdf, data, file.filename or "drawing.pdf")
     except PDFInputTooLargeError as exc: raise HTTPException(status_code=413, detail=exc.to_dict()) from exc
     except PDFPasswordError as exc: raise HTTPException(status_code=422, detail=exc.to_dict()) from exc
     except PDFInputError as exc: raise HTTPException(status_code=422, detail=exc.to_dict()) from exc
@@ -443,7 +559,10 @@ async def inspect_pdf(file: UploadFile = File(..., description="PDF drawing")) -
 
 @app.post("/api/dwg/inspect", tags=["drawings"])
 @app.post("/api/v1/dwg/inspect", tags=["drawings"], include_in_schema=False)
-async def inspect_dwg(file: UploadFile = File(..., description="Binary DWG drawing")) -> dict[str, Any]:
+async def inspect_dwg(
+    file: UploadFile = File(..., description="Binary DWG drawing"),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Decode one DWG locally and return bounded native vector evidence.
 
     The original binary never leaves this process.  The same preprocessor is
@@ -451,6 +570,7 @@ async def inspect_dwg(file: UploadFile = File(..., description="Binary DWG drawi
     numeric summary to the configured model provider.
     """
 
+    _require_legacy_geometry_access(authorization)
     from .dwg_preprocessor import (
         DWGConversionTimeoutError,
         DWGConverterUnavailableError,
@@ -471,7 +591,7 @@ async def inspect_dwg(file: UploadFile = File(..., description="Binary DWG drawi
             },
         )
     try:
-        result = preprocess_dwg(data, file.filename or "drawing.dwg")
+        result = await asyncio.to_thread(preprocess_dwg, data, file.filename or "drawing.dwg")
     except DWGInputTooLargeError as exc:
         raise HTTPException(status_code=413, detail=exc.to_dict()) from exc
     except DWGInputError as exc:
@@ -543,8 +663,10 @@ async def recognize_drawing(
     file: UploadFile = File(..., description="PNG/JPEG/GIF drawing or PDF preview"),
     hints: str | None = Form(None, description="Optional JSON dimension hints"),
     hints_json: str | None = Form(None, description="Alias for hints"),
+    authorization: str | None = Header(default=None),
 ) -> DrawingRecognition:
-    data = await file.read()
+    actor = _require_legacy_geometry_access(authorization)
+    data = await file.read(MAX_DRAWING_BYTES + 1)
     if len(data) > MAX_DRAWING_BYTES:
         raise HTTPException(
             status_code=413,
@@ -578,6 +700,8 @@ async def recognize_drawing(
     )
     result = await asyncio.get_running_loop().run_in_executor(_DRAWING_OCR_WORKERS, recognize)
     _drawings[result.id] = result
+    if actor is not None:
+        _drawing_owners[result.id] = actor.id
     return result
 
 
@@ -596,7 +720,11 @@ async def recognize_drawing(
     response_model=DrawingRecognition,
     include_in_schema=False,
 )
-async def submit_drawing_result(body: dict[str, Any] = Body(...)) -> DrawingRecognition:
+async def submit_drawing_result(
+    body: dict[str, Any] = Body(...),
+    authorization: str | None = Header(default=None),
+) -> DrawingRecognition:
+    actor = _require_legacy_geometry_access(authorization)
     # Accept a wrapper from vision providers: {"result": {...}}.
     payload = body.get("result", body) if isinstance(body, dict) else body
     try:
@@ -626,6 +754,8 @@ async def submit_drawing_result(body: dict[str, Any] = Body(...)) -> DrawingReco
         validation=validation,
     )
     _drawings[result.id] = result
+    if actor is not None:
+        _drawing_owners[result.id] = actor.id
     return result
 
 
@@ -639,10 +769,15 @@ async def submit_drawing_result(body: dict[str, Any] = Body(...)) -> DrawingReco
     response_model=DrawingRecognition,
     include_in_schema=False,
 )
-async def get_drawing_result(drawing_id: str) -> DrawingRecognition:
+async def get_drawing_result(
+    drawing_id: str,
+    authorization: str | None = Header(default=None),
+) -> DrawingRecognition:
+    actor = _require_legacy_geometry_access(authorization)
     result = _drawings.get(drawing_id)
     if result is None:
         raise HTTPException(status_code=404, detail="drawing recognition not found")
+    _check_legacy_resource_owner(_drawing_owners.get(drawing_id), actor)
     return result
 
 
@@ -913,9 +1048,13 @@ async def accept_drawing_result(
     response_model=ValidationReport,
     include_in_schema=False,
 )
-async def validate_bracket_endpoint(body: dict[str, Any] = Body(...)) -> ValidationReport:
+async def validate_bracket_endpoint(
+    body: dict[str, Any] = Body(...),
+    authorization: str | None = Header(default=None),
+) -> ValidationReport:
+    _require_legacy_geometry_access(authorization)
     parameters = _parameters_from_body(body)
-    return validate_bracket(parameters)
+    return await asyncio.to_thread(validate_bracket, parameters)
 
 
 @app.post(
@@ -928,10 +1067,16 @@ async def validate_bracket_endpoint(body: dict[str, Any] = Body(...)) -> Validat
     response_model=GeometryResponse,
     include_in_schema=False,
 )
-async def generate_bracket(body: dict[str, Any] = Body(default_factory=dict)) -> GeometryResponse:
+async def generate_bracket(
+    body: dict[str, Any] = Body(default_factory=dict),
+    authorization: str | None = Header(default=None),
+) -> GeometryResponse:
+    actor = _require_legacy_geometry_access(authorization)
     request = _geometry_request(body)
     if request.source_drawing_id:
         drawing = _drawings.get(request.source_drawing_id)
+        if drawing is not None:
+            _check_legacy_resource_owner(_drawing_owners.get(request.source_drawing_id), actor)
         # Platform AI uploads are registered in the authenticated service
         # graph rather than the legacy compatibility map above.  Accept that
         # same-account recognition hand-off here, but only when the platform
@@ -957,11 +1102,12 @@ async def generate_bracket(body: dict[str, Any] = Body(default_factory=dict)) ->
                     "hint": "POST /api/v1/drawings/{drawingId}/accept with edited parameterOverrides",
                 },
             )
-    report = validate_bracket(request.parameters)
+    report = await asyncio.to_thread(validate_bracket, request.parameters)
     if not report.valid:
         raise _validation_error(report)
     try:
-        generated = generate_artifacts(
+        generated = await asyncio.to_thread(
+            generate_artifacts,
             request.parameters,
             request.formats,
             require_cadquery=request.require_cadquery,
@@ -994,6 +1140,7 @@ async def generate_bracket(body: dict[str, Any] = Body(default_factory=dict)) ->
             "warnings": artifact.warnings,
             "request_id": request_id,
             "sha256": hashlib.sha256(artifact.data).hexdigest(),
+            **({"owner_id": actor.id} if actor is not None else {}),
         }
         descriptors.append(
             ArtifactDescriptor(
@@ -1020,18 +1167,24 @@ async def generate_bracket(body: dict[str, Any] = Body(default_factory=dict)) ->
         sourceDrawingId=request.source_drawing_id,
     )
     _requests[request_id] = response
+    if actor is not None:
+        _request_owners[request_id] = actor.id
     return response
 
 
 @app.post("/api/models/validate", tags=["geometry"])
 @app.post("/api/v1/models/validate", tags=["geometry"], include_in_schema=False)
-async def validate_model_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+async def validate_model_endpoint(
+    body: dict[str, Any] = Body(...),
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Validate a server-owned recipe without executing model-supplied CAD."""
 
+    _require_legacy_geometry_access(authorization)
     try:
         request = ModelGeometryRequest.model_validate(body)
         parameters = parse_model_parameters(request.recipe_id, request.parameters)
-        report = validate_model_recipe(request.recipe_id, parameters)
+        report = await asyncio.to_thread(validate_model_recipe, request.recipe_id, parameters)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors(include_context=False)) from exc
     except ValueError as exc:
@@ -1053,9 +1206,13 @@ async def validate_model_endpoint(body: dict[str, Any] = Body(...)) -> dict[str,
     response_model=ModelGeometryResponse,
     include_in_schema=False,
 )
-async def generate_model(body: dict[str, Any] = Body(...)) -> ModelGeometryResponse:
+async def generate_model(
+    body: dict[str, Any] = Body(...),
+    authorization: str | None = Header(default=None),
+) -> ModelGeometryResponse:
     """Generate STEP/GLB by dispatching a validated, allow-listed recipe."""
 
+    actor = _require_legacy_geometry_access(authorization)
     try:
         request = ModelGeometryRequest.model_validate(body)
         parameters = parse_model_parameters(request.recipe_id, request.parameters)
@@ -1066,6 +1223,8 @@ async def generate_model(body: dict[str, Any] = Body(...)) -> ModelGeometryRespo
 
     if request.source_drawing_id:
         drawing = _drawings.get(request.source_drawing_id)
+        if drawing is not None:
+            _check_legacy_resource_owner(_drawing_owners.get(request.source_drawing_id), actor)
         if drawing is None and platform_services is not None:
             drawing = getattr(platform_services, "recognitions", {}).get(request.source_drawing_id)
         if drawing is None:
@@ -1117,7 +1276,7 @@ async def generate_model(body: dict[str, Any] = Body(...)) -> ModelGeometryRespo
                     detail="requested parameters differ from the confirmed drawing recipe",
                 )
 
-    report = validate_model_recipe(request.recipe_id, parameters)
+    report = await asyncio.to_thread(validate_model_recipe, request.recipe_id, parameters)
     if not report.get("valid"):
         raise HTTPException(
             status_code=422,
@@ -1127,7 +1286,8 @@ async def generate_model(body: dict[str, Any] = Body(...)) -> ModelGeometryRespo
             },
         )
     try:
-        generated = generate_model_recipe_artifacts(
+        generated = await asyncio.to_thread(
+            generate_model_recipe_artifacts,
             request.recipe_id,
             parameters,
             request.formats,
@@ -1159,6 +1319,7 @@ async def generate_model(body: dict[str, Any] = Body(...)) -> ModelGeometryRespo
             "sha256": digest,
             "part_type": request.part_type,
             "recipe_id": request.recipe_id,
+            **({"owner_id": actor.id} if actor is not None else {}),
         }
         descriptors.append(ArtifactDescriptor(
             id=artifact_id,
@@ -1184,6 +1345,8 @@ async def generate_model(body: dict[str, Any] = Body(...)) -> ModelGeometryRespo
         sourceDrawingId=request.source_drawing_id,
     )
     _model_requests[request_id] = response
+    if actor is not None:
+        _request_owners[request_id] = actor.id
     return response
 
 
@@ -1201,13 +1364,14 @@ async def generate_model(body: dict[str, Any] = Body(...)) -> ModelGeometryRespo
 async def export_bracket_format(
     format: str,
     body: dict[str, Any] = Body(default_factory=dict),
+    authorization: str | None = Header(default=None),
 ) -> Response:
     fmt = format.lower().lstrip(".")
     if fmt not in {"step", "glb"}:
         raise HTTPException(status_code=404, detail="format must be step or glb")
     payload = dict(body)
     payload["formats"] = [fmt]
-    result = await generate_bracket(payload)
+    result = await generate_bracket(payload, authorization=authorization)
     descriptor = result.artifacts[0]
     record = _artifacts[descriptor.id]
     headers = {
@@ -1236,7 +1400,12 @@ async def export_bracket_format(
     tags=["artifacts"],
     include_in_schema=False,
 )
-async def download_artifact(artifact_id: str, format: str | None = None) -> Response:
+async def download_artifact(
+    artifact_id: str,
+    format: str | None = None,
+    authorization: str | None = Header(default=None),
+) -> Response:
+    actor = _require_legacy_geometry_access(authorization)
     lookup_id = artifact_id
     # The extensionless route is intentionally registered as a compatibility
     # alias and may receive a dotted URL before the explicit extension route.
@@ -1249,6 +1418,7 @@ async def download_artifact(artifact_id: str, format: str | None = None) -> Resp
     record = _artifacts.get(lookup_id)
     if record is None:
         raise HTTPException(status_code=404, detail="artifact not found or expired")
+    _check_legacy_resource_owner(record.get("owner_id"), actor)
     if format and format.lower().lstrip(".") != record["format"]:
         raise HTTPException(status_code=409, detail="artifact format does not match URL")
     headers = {
@@ -1271,10 +1441,15 @@ async def download_artifact(artifact_id: str, format: str | None = None) -> Resp
     response_model=GeometryResponse,
     include_in_schema=False,
 )
-async def get_geometry_request(request_id: str) -> GeometryResponse:
+async def get_geometry_request(
+    request_id: str,
+    authorization: str | None = Header(default=None),
+) -> GeometryResponse:
+    actor = _require_legacy_geometry_access(authorization)
     result = _requests.get(request_id)
     if result is None:
         raise HTTPException(status_code=404, detail="geometry request not found")
+    _check_legacy_resource_owner(_request_owners.get(request_id), actor)
     return result
 
 
