@@ -35,6 +35,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from .sqlite_utils import open_sqlite
+
 
 def _utc_timestamp() -> str:
     """Return an RFC3339 UTC timestamp without a platform-specific dependency."""
@@ -323,12 +325,12 @@ class _SQLiteComponent:
         if database_value != ":memory:":
             Path(database_value).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
         self.database = database_value
-        self._connection = sqlite3.connect(database_value, check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        self._connection.execute("PRAGMA foreign_keys = ON")
-        self._connection.execute("PRAGMA busy_timeout = 5000")
-        if database_value != ":memory:":
-            self._connection.execute("PRAGMA journal_mode = WAL")
+        self._connection = open_sqlite(
+            database_value,
+            timeout=15,
+            check_same_thread=False,
+            row_factory=sqlite3.Row,
+        )
         self._lock = threading.RLock()
 
     def close(self) -> None:

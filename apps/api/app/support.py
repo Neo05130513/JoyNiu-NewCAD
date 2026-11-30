@@ -12,6 +12,7 @@ import threading
 from uuid import uuid4
 
 from .platform import AuthorizationError, ConflictError, NotFoundError, ValidationError
+from .sqlite_utils import open_sqlite
 
 CATEGORIES = {"modeling", "billing", "account", "data_deletion", "other"}
 DATA_SCOPES = {"source_files", "models", "workspace", "account", "support", "backups"}
@@ -64,8 +65,13 @@ class SupportService:
         if self.database != ":memory:":
             Path(self.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(self.database, check_same_thread=False, isolation_level=None, timeout=15)
-        self._db.row_factory = sqlite3.Row
+        self._db = open_sqlite(
+            self.database,
+            check_same_thread=False,
+            isolation_level=None,
+            timeout=15,
+            row_factory=sqlite3.Row,
+        )
         self._db.executescript("""
           CREATE TABLE IF NOT EXISTS support_tickets (
             id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, subject TEXT NOT NULL,

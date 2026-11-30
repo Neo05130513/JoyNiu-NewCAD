@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .billing import BillingUnavailable
 from .platform import AuthorizationError, ConflictError, ValidationError, permissions_for_roles
+from .sqlite_utils import open_sqlite
 
 
 KINDS = ("service", "privacy", "credits")
@@ -81,10 +82,7 @@ class CommercialTermsService:
                                "BEGIN SELECT RAISE(ABORT, 'immutable commercial terms record'); END")
 
     def _connect(self):
-        db = sqlite3.connect(self.database, timeout=15)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        return db
+        return open_sqlite(self.database, timeout=15, row_factory=sqlite3.Row)
 
     @contextmanager
     def _connection(self):

@@ -25,6 +25,8 @@ import zipfile
 from xml.sax.saxutils import escape
 from xml.etree import ElementTree
 
+from .sqlite_utils import open_sqlite
+
 try:
     import ezdxf
     from ezdxf.math import Matrix44, Vec3
@@ -895,8 +897,7 @@ class NativeDrawingStore:
 
     @contextmanager
     def _db(self):
-        db = sqlite3.connect(self.database, timeout=15)
-        db.row_factory = sqlite3.Row
+        db = open_sqlite(self.database, timeout=15, row_factory=sqlite3.Row)
         try:
             with db:
                 yield db

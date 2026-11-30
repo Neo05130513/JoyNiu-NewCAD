@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from .platform import AuthorizationError, Permission, PlatformError, ValidationError
+from .sqlite_utils import open_sqlite
 
 
 def _now() -> str:
@@ -532,12 +533,12 @@ class CAMService:
     def _open_storage(self, database: str) -> None:
         if database != ":memory:":
             Path(database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(database, check_same_thread=False)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 5000")
-        if database != ":memory:":
-            connection.execute("PRAGMA journal_mode = WAL")
+        connection = open_sqlite(
+            database,
+            timeout=15,
+            check_same_thread=False,
+            row_factory=sqlite3.Row,
+        )
         self._storage_connection = connection
         with self._lock, connection:
             connection.execute(

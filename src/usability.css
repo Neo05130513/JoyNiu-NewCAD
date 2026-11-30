@@ -155,3 +155,23 @@
 .workbench-analysis > summary::-webkit-details-marker { display: none; }
 .workbench-analysis > summary:focus-visible { outline: 2px solid #2f7cff; outline-offset: 4px; border-radius: 3px; }
 .analysis-details-content { display: grid; gap: 8px; max-height: 160px; overflow: auto; margin-top: 8px; }
+
+.workspace-loading,
+.workspace-error-boundary {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 12px;
+  min-height: 220px;
+  margin: 24px auto;
+  padding: 28px 24px;
+  max-width: 520px;
+  text-align: center;
+  color: #4f5d73;
+  background: #f8fafd;
+  border: 1px solid #dbe4f0;
+  border-radius: 14px;
+}
+.workspace-error-boundary h2 { margin: 0; font-size: 17px; color: #243043; }
+.workspace-error-boundary p { margin: 0; font-size: 13px; line-height: 1.7; color: #66758b; }
+.workspace-error-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }

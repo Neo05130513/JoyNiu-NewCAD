@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 from typing import Any, Mapping
 from uuid import uuid4
+
+from .sqlite_utils import sqlite_session
 
 
 PROCESS_INSTANCE = uuid4().hex
@@ -95,7 +98,7 @@ class CadRunStore:
         self.recover_interrupted()
 
     def _connect(self):
-        return sqlite3.connect(self.database, timeout=15)
+        return sqlite_session(self.database, timeout=15)
 
     def directory(self, run_id: str) -> Path:
         if not re.fullmatch(r"cad_[a-f0-9]{32}", run_id):
@@ -253,3 +256,100 @@ class CadRunStore:
             except CadRunConflict:
                 pass  # A live worker completed concurrently; retain its result.
         return recovered
+
+    def prune_expired_runs(
+        self,
+        *,
+        max_age_days: int = 30,
+        dry_run: bool = True,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Reclaim scratch build directories for old unconfirmed failed/cancelled runs.
+
+        Original uploaded sources and SQLite audit revisions are never removed.
+        """
+        if type(max_age_days) is not int or max_age_days < 1:
+            raise ValueError("max_age_days must be an integer >= 1")
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        cutoff = current - timedelta(days=max_age_days)
+
+        with self._connect() as db:
+            rows = db.execute(
+                """
+                SELECT r.run_id, r.payload
+                FROM cad_runs r
+                WHERE r.revision = (SELECT MAX(revision) FROM cad_runs WHERE run_id = r.run_id)
+                ORDER BY r.run_id
+                """
+            ).fetchall()
+
+        records: list[tuple[str, dict[str, Any]]] = []
+        protected_ids: set[str] = set()
+        for run_id, payload_json in rows:
+            try:
+                record = json.loads(payload_json)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            records.append((run_id, record))
+            parent = record.get("parentRunId") or (record.get("state") or {}).get("parentRunId")
+            if isinstance(parent, str) and parent:
+                protected_ids.add(parent)
+
+        eligible_runs: list[dict[str, Any]] = []
+        pruned_runs: list[str] = []
+        reclaimed_bytes = 0
+
+        for run_id, record in records:
+            if run_id in protected_ids:
+                continue
+            if record.get("status") not in {"failed", "cancelled", "interrupted"}:
+                continue
+            if isinstance(record.get("drawingReview"), Mapping) and record["drawingReview"].get("humanConfirmed") is True:
+                continue
+            stamp = record.get("completedAt") or record.get("updatedAt") or record.get("createdAt")
+            if not isinstance(stamp, str) or not stamp.strip():
+                continue
+            try:
+                parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if parsed.tzinfo is None or parsed > cutoff:
+                continue
+
+            try:
+                run_dir = self.directory(run_id)
+            except ValueError:
+                continue
+            builds_dir = run_dir / "builds"
+            if builds_dir.is_symlink() or not builds_dir.is_dir():
+                continue
+            resolved_builds = builds_dir.resolve()
+            if not resolved_builds.is_relative_to(self.root):
+                continue
+
+            scratch_bytes = sum(
+                item.stat().st_size
+                for item in resolved_builds.rglob("*")
+                if item.is_file() and not item.is_symlink()
+            )
+            eligible_runs.append({
+                "runId": run_id,
+                "status": record.get("status"),
+                "scratchBytes": scratch_bytes,
+            })
+            reclaimed_bytes += scratch_bytes
+            if not dry_run:
+                shutil.rmtree(resolved_builds)
+                pruned_runs.append(run_id)
+
+        return {
+            "dryRun": bool(dry_run),
+            "maxAgeDays": int(max_age_days),
+            "eligibleRuns": eligible_runs,
+            "prunedRuns": pruned_runs,
+            "reclaimedBytes": reclaimed_bytes,
+        }

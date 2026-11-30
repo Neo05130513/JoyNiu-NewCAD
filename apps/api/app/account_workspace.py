@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .sqlite_utils import open_sqlite
+
 
 MAX_WORKSPACE_BYTES = 20 * 1024 * 1024
 MAX_JSON_DEPTH = 128
@@ -92,11 +94,13 @@ class AccountWorkspaceStore:
         if self.database != ":memory:":
             Path(self.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._connection = sqlite3.connect(self.database, check_same_thread=False, isolation_level=None)
-        self._connection.row_factory = sqlite3.Row
-        self._connection.execute("PRAGMA busy_timeout = 5000")
-        if self.database != ":memory:":
-            self._connection.execute("PRAGMA journal_mode = WAL")
+        self._connection = open_sqlite(
+            self.database,
+            timeout=15,
+            check_same_thread=False,
+            isolation_level=None,
+            row_factory=sqlite3.Row,
+        )
         self._connection.executescript("""
             CREATE TABLE IF NOT EXISTS account_workspaces (
                 owner_id TEXT PRIMARY KEY,

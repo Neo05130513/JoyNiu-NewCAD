@@ -18,6 +18,7 @@ from typing import Any, Mapping, Protocol
 from uuid import uuid4
 
 from .platform import AuthorizationError, ConflictError, NotFoundError, ValidationError
+from .sqlite_utils import open_sqlite
 
 
 MAX_INTEGER = 10**12
@@ -148,11 +149,12 @@ class BillingService:
         self.charging_status_provider = charging_status_provider
         if self.database != ":memory:":
             Path(self.database).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(self.database, timeout=15, check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA busy_timeout=15000")
-        if self.database != ":memory:":
-            self._db.execute("PRAGMA journal_mode=WAL")
+        self._db = open_sqlite(
+            self.database,
+            timeout=15,
+            check_same_thread=False,
+            row_factory=sqlite3.Row,
+        )
         self._lock = threading.RLock()
         self._create_schema()
 

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .cad_executor import execute_cad_plan, preview_cad_plan
 from .cad_plan import PlanValidationError, validate_plan
+from .sqlite_utils import sqlite_session
 
 _ID = re.compile(r"feature_[a-f0-9]{32}\Z")
 _PREVIEW_ID = re.compile(r"preview_[a-f0-9]{32}\Z")
@@ -119,7 +120,7 @@ class CadFeatureWorkspace:
         return CadImportAssets(self.root / "imports").resolve(owner, plans)
 
     def _db(self):
-        return sqlite3.connect(self.database, timeout=15)
+        return sqlite_session(self.database, timeout=15)
 
     def get(self, owner, design_id, revision=None):
         if not isinstance(design_id, str) or not _ID.fullmatch(design_id):

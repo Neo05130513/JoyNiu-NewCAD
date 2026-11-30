@@ -22,6 +22,7 @@ import time
 from typing import Any, Callable, Mapping
 
 from .commercial_ai_boundary import legacy_ai_available
+from .sqlite_utils import open_sqlite
 
 
 _RUN = re.compile(r"cad_[a-f0-9]{32}\Z")
@@ -76,8 +77,7 @@ class CadFileAccess:
 
     @contextmanager
     def _db(self):
-        with closing(sqlite3.connect(self.database, timeout=15)) as db:
-            db.row_factory = sqlite3.Row
+        with closing(open_sqlite(self.database, timeout=15, row_factory=sqlite3.Row)) as db:
             with db:
                 yield db
 

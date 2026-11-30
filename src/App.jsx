@@ -4,17 +4,30 @@ import { cadDocumentTarget, cadProjectDocuments, emptyCadDocumentSnapshot, match
 import { directFeatureClient } from './directFeatureClient.js'
 import { describeModelEditing } from './modelEditing.js'
 import { createManualFeatureReference, applyManualFeatureReference, manualFeatureRecordMatchesReference } from './manualFeatureReference.js'
-import ManualFeatureResult from './ManualFeatureResult.jsx'
-import DirectFeatureWorkspace from './DirectFeatureWorkspace.jsx'
+import { createContext, lazy, Suspense, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import ErrorBoundary from './ErrorBoundary.jsx'
 import StudioNavigation from './StudioNavigation.jsx'
 import StudioHome from './StudioHome.jsx'
-import PhotoModelingWorkspace from './PhotoModelingWorkspace.jsx'
-import MechanicalCaseGallery from './MechanicalCaseGallery.jsx'
-import EngineeringWorkspace from './EngineeringWorkspace.jsx'
 import RetainedWorkspace from './RetainedWorkspace.jsx'
-import DeliveryWorkspace from './DeliveryWorkspace.jsx'
+const ManualFeatureResult = lazy(() => import('./ManualFeatureResult.jsx'))
+const DirectFeatureWorkspace = lazy(() => import('./DirectFeatureWorkspace.jsx'))
+const PhotoModelingWorkspace = lazy(() => import('./PhotoModelingWorkspace.jsx'))
+const MechanicalCaseGallery = lazy(() => import('./MechanicalCaseGallery.jsx'))
+const EngineeringWorkspace = lazy(() => import('./EngineeringWorkspace.jsx'))
+const DeliveryWorkspace = lazy(() => import('./DeliveryWorkspace.jsx'))
+const DrawingReviewWorkspace = lazy(() => import('./DrawingReviewWorkspace.jsx'))
+const PlatformDocuments = lazy(() => import('./PlatformDocuments.jsx'))
+const AccountWorkspace = lazy(() => import('./AccountWorkspace.jsx'))
+const BillingWorkspace = lazy(() => import('./BillingWorkspace.jsx'))
+const TaskWorkspace = lazy(() => import('./TaskWorkspace.jsx'))
+const CommercialTermsWorkspace = lazy(() => import('./CommercialTermsWorkspace.jsx'))
+const SupportWorkspace = lazy(() => import('./SupportWorkspace.jsx'))
+const ThreeDViewer = lazy(() => import('./ThreeDViewer.jsx'))
+const DrawingWorkspace = lazy(() => import('./DrawingWorkspace.jsx'))
+const NativeDrawingWorkspace = lazy(() => import('./NativeDrawingWorkspace.jsx'))
+const AssemblyWorkspace = lazy(() => import('./AssemblyWorkspace.jsx'))
+const LibraryWorkspace = lazy(() => import('./LibraryWorkspace.jsx'))
 import { engineeringTabs, independentWorkspaces, standardLibraryAssemblyMode, primaryWorkspaceMode, workspaceContext, modeForProjectFile, migrateWorkspaceSnapshotNavigation } from './workspaceNavigation.js'
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { api, API_BASE } from './api.js'
 import { createClientId } from './clientId.js'
 import { cadAgent, cadArtifactUrl } from './cadAgentClient.js'
@@ -22,16 +35,9 @@ import { configuredAiProvider, workspaceAiProvider, aiProviderPresentation } fro
 import { drawingPreprocessFailure } from './drawingPreprocessFailure.js'
 import { isFeatureModel, shouldUseCadAgent, isLegacyDrawingDraft, normalizeCadWorkspaceMode, cadLegacySourceFiles, cadModelFromResult, cadGenerationFromResult, cadGenerationIsCurrent, cadConfirmationParameters, cadParameterEditMessage, cadRequestState, cadExplicitMaterial, cadProgressFromEvent, cadWorkflowSnapshot, cadFailureSummary, cadPrimaryAction, cadRetryMessage, cadRetryFiles, cadTerminalResult, cadPlanSignature, editCadParameter } from './cadAgentState.js'
 import CadAgentPanel, { CadAgentSummary, CadAgentDrawing } from './CadAgentPanel.jsx'
-import DrawingReviewWorkspace from './DrawingReviewWorkspace.jsx'
-import PlatformDocuments from './PlatformDocuments.jsx'
 import CustomerShell from './CustomerShell.jsx'
-import AccountWorkspace from './AccountWorkspace.jsx'
-import BillingWorkspace from './BillingWorkspace.jsx'
-import TaskWorkspace from './TaskWorkspace.jsx'
 import { canAdmin } from './adminPermissions.js'
 import { adminPath, adminSections, navigateApplication } from './adminNavigation.js'
-import CommercialTermsWorkspace from './CommercialTermsWorkspace.jsx'
-import SupportWorkspace from './SupportWorkspace.jsx'
 import { billingClient } from './billingClient.js'
 import { cancellationResult } from './taskWorkspaceState.js'
 import { refreshCadResourceLinks, cadResourceRefreshDelay } from './cadFileResources.js'
@@ -50,14 +56,9 @@ import {
   seedAiModel,
   shouldProtectConcurrentModelEdit,
 } from './candidateSync.js'
-import ThreeDViewer from './ThreeDViewer.jsx'
 import { VIEWER_MIN_ZOOM, VIEWER_MAX_ZOOM } from './viewerState.js'
 import * as ProjectStore from './projectStore.js'
 import ProjectFilesWorkspace, { BackupImportButton } from './ProjectFilesWorkspace.jsx'
-import DrawingWorkspace from './DrawingWorkspace.jsx'
-import NativeDrawingWorkspace from './NativeDrawingWorkspace.jsx'
-import AssemblyWorkspace from './AssemblyWorkspace.jsx'
-import LibraryWorkspace from './LibraryWorkspace.jsx'
 import { validateModelParameters } from './modelValidation.js'
 import { archedClevisSupportDefinition, archedClevisSupportDimensions, archedClevisSupportFeatures, archedClevisSupportCandidateModel } from './archedClevisSupport.js'
 import { dxfForModel } from './drawingGeometry.js'
@@ -3603,6 +3604,8 @@ function WorkbenchApp({ initialStore, account, workspace, suspended = false }) {
         onSelectProject={selectLocalProject} onAdmin={() => { setDialog(''); setMobileMenuOpen(false); navigateApplication(adminPath()) }}
         collapsed={navCollapsed} onToggleSidebar={() => setNavCollapsed(value => !value)} menuOpen={mobileMenuOpen} onMenuOpenChange={setMobileMenuOpen} />}
       <main className={`main-area studio-main ${activeMode === '首页' ? 'studio-main--home' : ''}`}>
+          <ErrorBoundary name={activeMode} resetKey={`${accountKey}:${activeMode}:${activeFile?.id || ''}`}>
+          <Suspense fallback={<div className="workspace-loading" role="status">正在加载{activeMode}…</div>}>
           {['error', 'conflict'].includes(workspace.saveState.status) && <div className="storage-warning" role="alert">{workspace.saveState.status === 'conflict' ? '其他设备更新了项目，本地修改已保留。可导出备份，或先备份再读取云端版本。' : `云端保存失败：${workspace.saveState.error}`}<button onClick={workspace.exportLocal}>导出本地备份</button>{workspace.saveState.status === 'conflict' ? <button onClick={workspace.reloadCloud}>备份并读取云端</button> : <button onClick={workspace.retry}>重新同步</button>}</div>}
           {workspace.canImportLegacy && activeMode === '项目管理' && <div className="customer-notice legacy-import">此浏览器保存着旧版项目。若这些项目属于你，可导入当前账号。<button className="secondary-button" onClick={workspace.importLegacy}>导入旧版项目</button></div>}
           {activeMode === '积分与订单' && <><CommercialTermsWorkspace account={account} compact onLogin={() => requestLogin()} /><BillingWorkspace account={account} onLogin={() => requestLogin()} onWalletChange={value => setCreditBalance(value?.creditUnits ?? null)} /></>}
@@ -3621,17 +3624,19 @@ function WorkbenchApp({ initialStore, account, workspace, suspended = false }) {
           {activeMode === '装配草稿' && activeFile?.type !== '文档' && activeFile && !activeFile.contentUnavailable && <AssemblyWorkspace key={activeFile.id} model={model} assemblyItems={assemblyItems} setAssemblyItems={setAssemblyItems} onBackToModel={() => setActiveMode('3D 建模')} onOpenLibrary={() => setActiveMode('标准件库')} showToast={showToast} />}
           {activeMode === '标准件库' && activeFile?.type !== '文档' && activeFile && !activeFile.contentUnavailable && <LibraryWorkspace key={activeFile.id} model={model} assemblyItems={assemblyItems} setAssemblyItems={setAssemblyItems} onOpenAssembly={() => setActiveMode(standardLibraryAssemblyMode)} onBackToModel={() => setActiveMode('3D 建模')} showToast={showToast} />}
           {['3D 建模', '图纸核对', '基础工程图', '装配草稿', '标准件库'].includes(activeMode) && (!activeFile || activeFile.type === '文档' || activeFile.contentUnavailable) && <section className="secondary-workspace"><h1>先打开一个设计文件</h1><p>当前内容是文档或尚未创建模型。可在项目中打开零件、工程图或装配文件。</p><button className="primary-button" onClick={() => setActiveMode('项目管理')}>打开项目文件</button><button className="secondary-button" onClick={() => createFile({ name: '新零件', type: '零件', source: 'blank' })}>新建零件</button></section>}
-          <RetainedWorkspace key={`feature:${accountKey}`} active={!suspended && activeMode === '特征编辑'}><DirectFeatureWorkspace accountKey={accountKey} active={!suspended && activeMode === '特征编辑'} token={platform.token} model={editingTarget?.model || model} generation={editingTarget?.generation || generation} initialPlan={editingTarget?.initialPlan || activeCase?.plan} initialDraft={editingTarget?.initialDraft} initialPlanKey={editingTarget?.initialPlanKey || activeCase?.id} initialReference={editingTarget?.reference} sourceFileId={editingTarget?.fileId} sourceProjectId={editingTarget?.projectId} documents={cadDocuments} onOpenDocument={openCadDocument} sourceLabel={editingTarget ? `${editingTarget.name} · 编辑模型` : undefined} onBack={returnFromModelEditor} onNavigate={mode=>mode==='账号'&&!platform.token?requestLogin('特征编辑'):setActiveMode(mode)} accountName={platform.user?.displayName || platform.user?.name} creditBalance={creditBalance} onNewDocument={createCadDocument} onOpenPdm={openPdmVersion} onOpenCommunity={openCommunityResource} onSaved={value => saveEditedModel(value, editingTarget)} showToast={showToast} onCreate={() => showToast(editingTarget ? '修改后的实体已保存到来源文件' : '模型已生成并保存')} /></RetainedWorkspace>
-          <RetainedWorkspace key={`photo:${accountKey}`} active={!suspended && activeMode === '照片建模'}><PhotoModelingWorkspace busy={isGenerating || isAccepting} onPrepare={(files,text) => attachDrawingToConversation(files,text)} /></RetainedWorkspace>
+          <RetainedWorkspace key={`feature:${accountKey}`} label="特征编辑" active={!suspended && activeMode === '特征编辑'}><DirectFeatureWorkspace accountKey={accountKey} active={!suspended && activeMode === '特征编辑'} token={platform.token} model={editingTarget?.model || model} generation={editingTarget?.generation || generation} initialPlan={editingTarget?.initialPlan || activeCase?.plan} initialDraft={editingTarget?.initialDraft} initialPlanKey={editingTarget?.initialPlanKey || activeCase?.id} initialReference={editingTarget?.reference} sourceFileId={editingTarget?.fileId} sourceProjectId={editingTarget?.projectId} documents={cadDocuments} onOpenDocument={openCadDocument} sourceLabel={editingTarget ? `${editingTarget.name} · 编辑模型` : undefined} onBack={returnFromModelEditor} onNavigate={mode=>mode==='账号'&&!platform.token?requestLogin('特征编辑'):setActiveMode(mode)} accountName={platform.user?.displayName || platform.user?.name} creditBalance={creditBalance} onNewDocument={createCadDocument} onOpenPdm={openPdmVersion} onOpenCommunity={openCommunityResource} onSaved={value => saveEditedModel(value, editingTarget)} showToast={showToast} onCreate={() => showToast(editingTarget ? '修改后的实体已保存到来源文件' : '模型已生成并保存')} /></RetainedWorkspace>
+          <RetainedWorkspace key={`photo:${accountKey}`} label="照片建模" active={!suspended && activeMode === '照片建模'}><PhotoModelingWorkspace busy={isGenerating || isAccepting} onPrepare={(files,text) => attachDrawingToConversation(files,text)} /></RetainedWorkspace>
           {activeMode === '案例与教程' && <MechanicalCaseGallery onNavigate={setActiveMode} onOpenCase={item=>{setEditingTarget(null);setActiveCase(item);setActiveMode('特征编辑')}} />}
-          <RetainedWorkspace key={`engineering:${accountKey}`} active={!suspended && Boolean(engineeringTabs[activeMode])}><EngineeringWorkspace accountKey={accountKey} active={!suspended && Boolean(engineeringTabs[activeMode])} initialTab={engineeringTab} onLogin={()=>requestLogin('工程设计')} token={platform.token} model={model} generation={generation} fileId={activeFile?.id} showToast={showToast} /></RetainedWorkspace>
-          <RetainedWorkspace key={`native:${accountKey}`} active={!suspended && activeMode === '原生二维'}><NativeDrawingWorkspace accountKey={accountKey} active={!suspended && activeMode === '原生二维'} token={platform.token} showToast={showToast} onBack={()=>setActiveMode('首页')} onLogin={()=>requestLogin('原生二维')} creditBalance={creditBalance} /></RetainedWorkspace>
-          <RetainedWorkspace key={`delivery:${accountKey}`} active={!suspended && activeMode === '交付中心'}><DeliveryWorkspace onLogin={()=>requestLogin('交付中心')} onNavigate={setActiveMode} accountKey={accountKey} active={!suspended && activeMode === '交付中心'} token={platform.token} showToast={showToast} /></RetainedWorkspace>
+          <RetainedWorkspace key={`engineering:${accountKey}`} label="工程设计" active={!suspended && Boolean(engineeringTabs[activeMode])}><EngineeringWorkspace accountKey={accountKey} active={!suspended && Boolean(engineeringTabs[activeMode])} initialTab={engineeringTab} onLogin={()=>requestLogin('工程设计')} token={platform.token} model={model} generation={generation} fileId={activeFile?.id} showToast={showToast} /></RetainedWorkspace>
+          <RetainedWorkspace key={`native:${accountKey}`} label="原生二维" active={!suspended && activeMode === '原生二维'}><NativeDrawingWorkspace accountKey={accountKey} active={!suspended && activeMode === '原生二维'} token={platform.token} showToast={showToast} onBack={()=>setActiveMode('首页')} onLogin={()=>requestLogin('原生二维')} creditBalance={creditBalance} /></RetainedWorkspace>
+          <RetainedWorkspace key={`delivery:${accountKey}`} label="交付中心" active={!suspended && activeMode === '交付中心'}><DeliveryWorkspace onLogin={()=>requestLogin('交付中心')} onNavigate={setActiveMode} accountKey={accountKey} active={!suspended && activeMode === '交付中心'} token={platform.token} showToast={showToast} /></RetainedWorkspace>
           {activeMode === '项目管理' && <ProjectFilesWorkspace store={workspaceStore} storageError={storageError} onSelectProject={selectLocalProject} onCreateProject={createProject} onRenameProject={renameLocalProject} onCreateFile={createFile} onRenameFile={renameLocalFile} onOpenFile={openProjectFile} onDownloadFile={downloadProjectFile} onSaveVersion={saveVersionForFile} onRestoreVersion={restoreVersion} onUpdateDocument={updateDocument} onDuplicateFile={duplicateLocalFile} onDeleteFile={deleteLocalFile} onDeleteProject={deleteLocalProject} onRestoreTrash={restoreLocalTrash} onExportBackup={exportBackup} onImportBackup={importBackup} />}
           {activeMode === '设置' && <SettingsWorkspace settings={settings} onChange={setSettings} onExportBackup={exportBackup} backupImport={<BackupImportButton onImport={importBackup} className="secondary-button" />} />}
           {activeMode === '帮助与反馈' && <HelpWorkspace onNavigate={setActiveMode} onDiagnostics={exportDiagnostics} />}
           {platform.token && (activeMode === '平台服务' || activeMode === 'CAM / NC') && <PlatformWorkspace model={model} onRefreshServices={refreshServices} mode={activeMode} backend={backend} platform={platform} platformLogin={platformLogin} platformLogout={platformLogout} refreshPlatformUsers={refreshPlatformUsers} createPlatformUser={createPlatformUser} createPlatformProject={createPlatformProject} shareProjectTeam={shareProjectTeam} syncDrawingToPdm={syncDrawingToPdm} createCamPlan={createCamPlan} simulateCamPlan={simulateCamPlan} approveCamPlan={approveCamPlan} releaseCamPlan={releaseCamPlan} downloadNcProgram={downloadNcProgram} generation={generation} showToast={showToast} />}
           {activeMode === '首页' && <HomeWorkspace description={homePrompt} setDescription={setHomePrompt} projects={projects} onSelectProject={selectLocalProject} onStartText={startTextDesign} createProject={createProject} setActiveMode={setActiveMode} showToast={showToast} attachDrawingToConversation={attachDrawingToConversation} />}
+          </Suspense>
+          </ErrorBoundary>
       </main>
       {dialog === 'project' && <NewProjectDialog suggestedName={`新建项目 ${projects.length + 1}`} onSubmit={createProject} onClose={() => setDialog('')} />}
       {dialog === 'commands' && <CommandDialog onClose={() => setDialog('')} commands={[...['首页', '3D 建模', '图纸核对', '原生二维', '工程设计', '特征编辑', '照片建模', '案例与教程', '交付中心', '2D 工程图', '装配', '基础工程图', '装配草稿', '标准件库', '项目管理', '我的任务', '账号', '积分与订单', '平台服务', 'CAM / NC', '设置', '帮助与反馈'].map((mode) => ({ label: `打开${mode}`, action: () => setActiveMode(mode) })), { label: '新建项目', action: () => setDialog('project'), shortcut: '⌘ / Ctrl + N' }, ...(context === 'project' ? [{ label: '保存当前文件版本', action: () => saveVersionForFile(activeFile?.id), shortcut: '⌘ / Ctrl + S' }] : []), { label: '最近打开', action: () => setDialog('recent') }]} />}
@@ -4001,7 +4006,13 @@ function ModelWorkspace(props) {
 
         </div> : <>
           <div className="axis axis-x">X</div><div className="axis axis-y">Y</div><div className="axis axis-z">Z</div>
-          {modelValid || featureModel ? <ThreeDViewer model={model} generation={generation} view={view} section={section} zoom={zoom} onZoomChange={setZoom} onProductionGlbLoadError={recoverExpiredProductionGlb} resetNonce={viewResetNonce} viewResetNonce={cameraViewNonce} /> : <div className="invalid-preview" role="status"><b>参数需要修正，已暂停模型预览</b><ul>{parameterValidation.errors.map((error) => <li key={error.field + error.message}>{error.message}</li>)}</ul><button onClick={() => showInspector('参数')}>查看参数</button></div>}
+          {modelValid || featureModel ? (
+            <ErrorBoundary name="三维视口" resetKey={`${model?.kind || ''}:${generation?.requestId || ''}`}>
+              <Suspense fallback={<div className="workspace-loading" role="status">正在加载三维视口…</div>}>
+                <ThreeDViewer model={model} generation={generation} view={view} section={section} zoom={zoom} onZoomChange={setZoom} onProductionGlbLoadError={recoverExpiredProductionGlb} resetNonce={viewResetNonce} viewResetNonce={cameraViewNonce} />
+              </Suspense>
+            </ErrorBoundary>
+          ) : <div className="invalid-preview" role="status"><b>参数需要修正，已暂停模型预览</b><ul>{parameterValidation.errors.map((error) => <li key={error.field + error.message}>{error.message}</li>)}</ul><button onClick={() => showInspector('参数')}>查看参数</button></div>}
           <div className={`model-context-badge ${productionReady ? 'production' : reviewRequired ? 'review' : ''}`}><span className={`status-dot ${generation || reviewRequired ? 'ready' : ''}`} />{pendingCadTask ? (generation ? '上一版本实体 · 本轮仍在处理' : '本轮仍在处理 · 尚无完成实体') : featureModel && generation?.lastTurnError ? '上一版本实体 · 本轮修改未完成' : reviewIncompleteDraft ? '实体草稿 · 图纸复核未完成' : featureModel && !generation ? (agentStatus === 'needs_input' ? '等待补充信息 · 尚无实体' : agentStatus === 'failed' ? '本轮未完成 · 尚无实体' : '等待重新构建实体') : !modelValid ? '参数无效 · 预览暂停' : remoteAnalysisFailed ? '上一版本预览 · AI 未返回候选' : pendingDrawing ? '上一版本预览 · 新图纸处理中' : legacyDrawing ? '旧版图纸草稿 · 尚未重新识别' : reviewRequired ? (featureModel ? '实际 CAD 候选 · 待核对' : 'AI 候选 · 参数化 3D 草稿') : generation ? (generation.artifactStatus === 'recovering' ? '旧文件已失效 · 正在恢复生产实体' : productionReady ? '已生成实体 · OCCT 校验通过' : '已生成可交互 3D 预览') : '当前参数草稿 · 尚未生成生产实体'}</div>
           <div className="view-cube"><span>TOP</span><b>FRONT</b><span>RIGHT</span></div><div className="viewport-hint"><Icon>✥</Icon> 拖拽旋转 · 滚轮缩放</div><div className="zoom-control"><button aria-label="放大" disabled={zoom >= VIEWER_MAX_ZOOM} onClick={() => setZoom((value) => Math.min(VIEWER_MAX_ZOOM, value + .1))}>＋</button><span>{Math.round(zoom * 100)}%</span><button aria-label="缩小" disabled={zoom <= VIEWER_MIN_ZOOM} onClick={() => setZoom((value) => Math.max(VIEWER_MIN_ZOOM, value - .1))}>−</button></div>
         </>}

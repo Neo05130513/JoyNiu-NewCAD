@@ -28,6 +28,7 @@ import zipfile
 from .cad_design_workspace import DesignError, DesignNotFound
 from .cad_feature_workspace import FeatureWorkspaceError, FeatureNotFound
 from .native_drawing import DrawingError
+from .sqlite_utils import sqlite_session
 
 MAX_SOURCE_REFS = 20
 MAX_RESOLVED_SOURCES = 100
@@ -129,7 +130,7 @@ class DeliveryWorkspace:
         self.database.chmod(0o600)
 
     def _db(self):
-        return sqlite3.connect(self.database, timeout=15)
+        return sqlite_session(self.database, timeout=15)
 
     def _owner(self, owner):
         if not isinstance(owner, str) or not owner:
